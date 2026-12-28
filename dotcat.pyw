@@ -121,7 +121,9 @@ class App:
             self.root.geometry(f"{max(place['width'], self.cell_w + self.px(20))}x{self.root.winfo_height()}"
                                f"+{place['x']}+{place['y']}")
         else:
-            self.root.geometry(f"+{self.root.winfo_screenwidth() - self.root.winfo_width() - self.px(24)}+99999")
+            # 주 모니터의 오른쪽 아래. 그 안에 놓아야 fit이 옆 모니터를 고르지 않는다
+            self.root.geometry(f"+{self.root.winfo_screenwidth() - self.root.winfo_width() - self.px(24)}"
+                               f"+{self.root.winfo_screenheight() - self.root.winfo_height()}")
         self.fit()
         self.handle = wintypes.HWND(int(self.root.wm_frame(), 16))
         self.toaster = Toaster(int(self.root.wm_frame(), 16))
