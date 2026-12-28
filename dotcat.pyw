@@ -54,7 +54,8 @@ class App:
         self.images, self.frame, self.panel, self.layout = {}, 0, None, None
 
         local = config.get("local", {})
-        self.results = queue.Queue()
+        self.results = queue.Queue()   # 일꾼 스레드 -> 화면: 읽은 상태
+        self.calls = queue.Queue()     # 일꾼 스레드 -> 화면: 대신 불러 줄 함수
         self.watchers = {}
         for name, host, every in [(local.get("name", "내 PC"), None, local.get("every", 5))] + [
                 (vm["name"], vm["ssh"], vm.get("every", 10)) for vm in config.get("vms", [])]:
@@ -106,6 +107,8 @@ class App:
 
     def tick(self):
         changed = False
+        while not self.calls.empty():
+            self.calls.get()()
         while not self.results.empty():
             machine, found, error = self.results.get()
             tracker, before = self.trackers[machine], self.trackers[machine].cats
@@ -210,6 +213,7 @@ class Panel:
             self.text = tk.Text(self.box, height=4, width=10, font=(FONT, 10), wrap="word", undo=True)
             self.text.pack(fill="x", pady=4)
             self.text.bind("<Control-Return>", lambda _: self.send() or "break")
+            self.text.bind("<Control-Key>", self.keep_hangul)
             self.text.focus_set()
             hint = "Ctrl+Enter로도 보내요."
         else:
@@ -227,6 +231,12 @@ class Panel:
                   command=lambda: webbrowser.open("https://claude.ai/code")).pack(side="left", padx=4)
         tk.Button(row, text="닫기", command=self.close, font=(FONT, 9)).pack(side="right")
         self.refresh()
+
+    def keep_hangul(self, event):
+        """Ctrl을 누르면 조합 중이던 글자가 "Ctrl+글"로 들어오고 tkinter는 그것을 버린다. 받아서 넣는다."""
+        if event.char and ord(event.char[0]) > 127:
+            self.text.insert("insert", event.char)
+            return "break"
 
     def session(self):
         return self.app.trackers[self.machine].cats.get(self.key)
@@ -251,8 +261,12 @@ class Panel:
             self.app.fit()
 
     def say(self, words):
-        """일꾼 스레드에서 쓰는 tell."""
-        self.app.root.after(0, self.tell, words)
+        """일꾼 스레드에서 쓰는 tell. tkinter는 화면 스레드에서만 만져야 한다."""
+        self.app.calls.put(lambda: self.tell(words))
+
+    def wipe(self):
+        if self.app.panel is self:
+            self.text.delete("1.0", "end")
 
     def send(self):
         s = self.session()
@@ -274,7 +288,7 @@ class Panel:
             if not put:
                 self.say(why)
                 return
-            self.app.root.after(0, self.text.delete, "1.0", "end")
+            self.app.calls.put(self.wipe)
             for _ in range(8):
                 try:
                     now = {x.key: x.state for x in sessions.probe(self.machine, self.host)}.get(s.key)

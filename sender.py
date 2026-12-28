@@ -37,7 +37,9 @@ pane=$1
 
 # 4. 표준 입력 -> 버퍼 -> 붙여 넣기(-p: 여러 줄도 한 덩어리로, -d: 버퍼는 지운다) -> Enter
 tmux -S "$socket" load-buffer -b dot-cat - || no paste-failed
-tmux -S "$socket" paste-buffer -p -d -b dot-cat -t "$pane" </dev/null || no paste-failed
+# 새 tmux는 붙이면서 글자를 바꾸다 한글을 깨뜨린다. -S가 그것을 끈다. 옛 tmux는 -S를 모르므로 빼고 다시 부른다.
+tmux -S "$socket" paste-buffer -S -p -d -b dot-cat -t "$pane" </dev/null 2>/dev/null ||
+    tmux -S "$socket" paste-buffer -p -d -b dot-cat -t "$pane" </dev/null || no paste-failed
 sleep 0.5
 tmux -S "$socket" send-keys -t "$pane" Enter </dev/null || no enter-failed
 echo OK
