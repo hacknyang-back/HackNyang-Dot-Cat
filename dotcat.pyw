@@ -76,8 +76,8 @@ class App:
         self.apply_top()
         self.root.iconphoto(True, self.image("idle", 0, "#f0a04b"))
         self.root.update()
-        self.root.geometry(f"+{self.root.winfo_screenwidth() - self.root.winfo_width() - self.px(24)}"
-                           f"+{self.root.winfo_screenheight() - self.root.winfo_height() - self.px(110)}")
+        self.root.geometry(f"+{self.root.winfo_screenwidth() - self.root.winfo_width() - self.px(24)}+99999")
+        self.fit()
         self.toaster = Toaster(int(self.root.wm_frame(), 16))
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
         for watcher in self.watchers.values():
@@ -89,6 +89,14 @@ class App:
 
     def apply_top(self):
         self.root.attributes("-topmost", self.top.get())
+
+    def fit(self):
+        """내용에 맞게 높이를 바꾼다. 아래로 넘치면 창을 위로 올린다 (구석에 두어도 잘리지 않게)."""
+        self.root.update_idletasks()
+        height = self.root.winfo_reqheight()
+        lowest = self.root.winfo_screenheight() - height - self.px(90)  # 제목 줄과 작업 표시줄 몫
+        self.root.geometry(f"{self.root.winfo_width()}x{height}"
+                           f"+{self.root.winfo_x()}+{max(0, min(self.root.winfo_y(), lowest))}")
 
     def quit(self):
         self.toaster.close()
@@ -158,6 +166,7 @@ class App:
         rows = max(1, -(-len(cats) // columns))
         if int(c["height"]) != rows * self.cell_h:
             c.config(height=rows * self.cell_h)
+            self.root.after_idle(self.fit)
         count = {state: sum(s.state == state for s in cats) for state in sessions.ORDER}
         self.summary.config(text=f"답 기다림 {count['waiting']} · 다 함 {count['done']} · 일함 {count['busy']}")
 
@@ -180,6 +189,7 @@ class App:
         if self.panel:
             self.panel.close()
         self.panel = Panel(self, s)
+        self.fit()
 
 
 class Panel:
@@ -233,13 +243,16 @@ class Panel:
     def close(self):
         self.box.destroy()
         self.app.panel = None
+        self.app.fit()
+
+    def tell(self, words):
+        if self.app.panel is self:  # 칸이 이미 닫혔으면 아무 일도 없다
+            self.note.config(text=words)
+            self.app.fit()
 
     def say(self, words):
-        """일꾼 스레드가 부른다. 칸이 이미 닫혔으면 아무 일도 없다."""
-        def show():
-            if self.app.panel is self:
-                self.note.config(text=words)
-        self.app.root.after(0, show)
+        """일꾼 스레드에서 쓰는 tell."""
+        self.app.root.after(0, self.tell, words)
 
     def send(self):
         s = self.session()
@@ -248,10 +261,10 @@ class Panel:
         if self.busy or not sender.clean(words):
             return
         if s is None or s.state not in ("idle", "done") or not s.pid:
-            self.note.config(text=sender.WHY_NOT["not-idle"])
+            self.tell(sender.WHY_NOT["not-idle"])
             return
         self.busy = True
-        self.note.config(text="보내는 중…")
+        self.tell("보내는 중…")
         threading.Thread(target=self.deliver, args=(s, words), daemon=True).start()
 
     def deliver(self, s, words):
