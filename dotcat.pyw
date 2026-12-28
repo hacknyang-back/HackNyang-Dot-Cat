@@ -9,7 +9,7 @@ import threading
 import time
 import tkinter as tk
 import webbrowser
-from tkinter import messagebox
+from tkinter import font, messagebox
 
 import sender
 import sessions
@@ -51,6 +51,7 @@ class App:
         self.unit = self.root.winfo_fpixels("1i") / 96   # 화면 배율 (150%면 1.5)
         self.dot = max(2, round(2.6 * self.unit))        # 고양이 점 하나의 크기
         self.cell_w, self.cell_h = self.px(112), sprites.SIZE * self.dot + self.px(66)
+        self.font = font.Font(family=FONT, size=9)
         self.images, self.frame, self.panel, self.layout = {}, 0, None, None
 
         local = config.get("local", {})
@@ -58,7 +59,7 @@ class App:
         self.calls = queue.Queue()     # 일꾼 스레드 -> 화면: 대신 불러 줄 함수
         self.watchers = {}
         for name, host, every in [(local.get("name", "내 PC"), None, local.get("every", 5))] + [
-                (vm["name"], vm["ssh"], vm.get("every", 10)) for vm in config.get("vms", [])]:
+                (vm["name"], vm["ssh"], vm.get("every", 15)) for vm in config.get("vms", [])]:
             self.watchers[name] = Watcher(name, host, every, self.results)
         self.trackers = {name: sessions.Tracker(name) for name in self.watchers}
 
@@ -181,10 +182,12 @@ class App:
             fill=color, outline=INK, tags=tag)
         self.canvas.tag_lower(box, words)
 
-    @staticmethod
-    def short(text, limit=14):
-        """긴 이름은 뒤쪽을 남긴다. 겹치는 폴더를 가르는 번호가 뒤에 붙기 때문이다."""
-        return text if len(text) <= limit else "…" + text[1 - limit:]
+    def short(self, text):
+        """칸보다 긴 이름은 뒤쪽을 남긴다. 겹치는 폴더를 가르는 번호가 뒤에 붙기 때문이다."""
+        cut = text
+        while cut and self.font.measure(cut) > self.cell_w - self.px(6):
+            cut = "…" + cut.lstrip("…")[1:]
+        return cut
 
     def open_panel(self, s):
         self.trackers[s.machine].seen(s.key)
@@ -246,6 +249,8 @@ class Panel:
         state = f"{sessions.LABEL[s.state]} {s.detail}" if s else "끝난 세션이에요"
         if s and s.state == "waiting":
             state += " — 원래 창에서 답하세요"
+        if s and s.state == "busy":
+            state += "(뒤에서 도는 명령만 있어도 이렇게 보여요)"
         self.title.config(text=f"{self.machine} — {state}")
         ready = s is not None and s.state in ("idle", "done") and s.pid and not self.busy
         self.button.config(state="normal" if ready else "disabled")

@@ -2,7 +2,7 @@
   "always_on_top": true,
   "local": { "name": "내 PC", "every": 5 },
   "vms": [
-    { "name": "docker", "ssh": "사용자이름@192.168.0.10", "every": 10 },
-    { "name": "study", "ssh": "사용자이름@192.168.0.11", "every": 10 }
+    { "name": "docker", "ssh": "사용자이름@192.168.0.10", "every": 15 },
+    { "name": "study", "ssh": "사용자이름@192.168.0.11", "every": 15 }
   ]
 }
