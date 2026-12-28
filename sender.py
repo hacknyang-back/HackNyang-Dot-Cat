@@ -14,12 +14,15 @@ pid=$1
 no() { echo "NO $1"; exit 0; }
 
 # 1. 지금도 쉬고 있는가? 허락을 묻는 화면이면 붙인 글이 "허락"으로 눌릴 수 있다.
-claude agents --json </dev/null | awk -v pid="$pid" '
-    /^  [{]/ { mine = idle = 0 }
-    $0 ~ "^    \"pid\": " pid ",?$" { mine = 1 }
-    /^    "status": "idle",?$/ { idle = 1 }
-    /^  [}]/ { if (mine && idle) found = 1 }
-    END { exit !found }' || no not-idle
+idle() {
+    claude agents --json </dev/null | awk -v pid="$pid" '
+        /^  [{]/ { mine = idle = 0 }
+        $0 ~ "^    \"pid\": " pid ",?$" { mine = 1 }
+        /^    "status": "idle",?$/ { idle = 1 }
+        /^  [}]/ { if (mine && idle) found = 1 }
+        END { exit !found }'
+}
+idle || no not-idle
 
 # 2. claude가 터미널 맨 앞에 있는가? (Ctrl+Z로 멈춰 있으면 글이 셸로 들어간다)
 set -- $(ps -o tty= -o stat= -p "$pid" </dev/null)
@@ -29,18 +32,20 @@ case "$2" in *+*) ;; *) no not-foreground ;; esac
 # 3. 그 터미널이 정말 tmux의 칸인가?
 socket=$(tr '\0' '\n' <"/proc/$pid/environ" | sed -n 's/^TMUX=\([^,]*\),.*/\1/p')
 [ -n "$socket" ] || no no-tmux
-set -- $(tmux -S "$socket" list-panes -a -F '#{pane_tty} #{pane_id} #{pane_in_mode}' </dev/null |
-         awk -v tty="/dev/$tty" '$1 == tty { print $2, $3; exit }')
+set -- $(tmux -S "$socket" list-panes -a -F '#{pane_tty} #{pane_id} #{pane_in_mode} #{pane_synchronized}' </dev/null |
+         awk -v tty="/dev/$tty" '$1 == tty { print $2, $3, $4; exit }')
 pane=$1
 [ -n "$pane" ] || no no-tmux
 [ "$2" = 0 ] || no scrolling
+[ "$3" = 0 ] || no synchronized   # 켜져 있으면 Enter가 옆 칸에도 눌린다
 
 # 4. 표준 입력 -> 버퍼 -> 붙여 넣기(-p: 여러 줄도 한 덩어리로, -d: 버퍼는 지운다) -> Enter
-tmux -S "$socket" load-buffer -b dot-cat - || no paste-failed
+tmux -S "$socket" load-buffer -b "dot-cat-$$" - || no paste-failed
 # 새 tmux는 붙이면서 글자를 바꾸다 한글을 깨뜨린다. -S가 그것을 끈다. 옛 tmux는 -S를 모르므로 빼고 다시 부른다.
-tmux -S "$socket" paste-buffer -S -p -d -b dot-cat -t "$pane" </dev/null 2>/dev/null ||
-    tmux -S "$socket" paste-buffer -p -d -b dot-cat -t "$pane" </dev/null || no paste-failed
+tmux -S "$socket" paste-buffer -S -p -d -b "dot-cat-$$" -t "$pane" </dev/null 2>/dev/null ||
+    tmux -S "$socket" paste-buffer -p -d -b "dot-cat-$$" -t "$pane" </dev/null || no paste-failed
 sleep 0.5
+idle || no enter-failed           # 그 사이에 허락 창이 떴으면 Enter를 누르지 않는다
 tmux -S "$socket" send-keys -t "$pane" Enter </dev/null || no enter-failed
 echo OK
 '''
@@ -50,8 +55,9 @@ WHY_NOT = {
     "not-foreground": "claude가 터미널 맨 앞에 있지 않아서 보내지 않았어요.",
     "no-tmux": "tmux 밖의 세션이라 글을 넣을 수 없어요.",
     "scrolling": "그 tmux 칸이 스크롤 중이라 보내지 않았어요. q를 눌러 나온 뒤 다시 보내세요.",
+    "synchronized": "tmux의 칸 동기화(synchronize-panes)가 켜져 있어서 보내지 않았어요.",
     "paste-failed": "tmux에 붙여 넣지 못했어요.",
-    "enter-failed": "글은 붙였지만 Enter를 누르지 못했어요. 원래 창을 확인하세요.",
+    "enter-failed": "글은 붙였지만 Enter는 누르지 않았어요. 원래 창을 확인하세요.",
 }
 
 

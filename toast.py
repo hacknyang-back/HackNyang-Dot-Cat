@@ -33,13 +33,19 @@ class Toaster:
     def __init__(self, hwnd):
         icon = user32.SendMessageW(hwnd, WM_GETICON, 0, 0) or user32.LoadIconW(None, IDI_APPLICATION)
         self.data = NOTIFYICONDATA(cbSize=ctypes.sizeof(NOTIFYICONDATA), hWnd=hwnd, uID=1,
-                                   uFlags=NIF_ICON | NIF_TIP, hIcon=icon, szTip="dot-cat")
-        shell32.Shell_NotifyIconW(NIM_ADD, self.data)
+                                   hIcon=icon, szTip="dot-cat")
+        self.add()
+
+    def add(self):
+        self.data.uFlags = NIF_ICON | NIF_TIP
+        return shell32.Shell_NotifyIconW(NIM_ADD, self.data)
 
     def show(self, title, text):
-        self.data.uFlags = NIF_INFO
         self.data.szInfoTitle, self.data.szInfo = title[:63], text[:255]
-        return bool(shell32.Shell_NotifyIconW(NIM_MODIFY, self.data))
+        self.data.uFlags = NIF_INFO
+        if not shell32.Shell_NotifyIconW(NIM_MODIFY, self.data) and self.add():
+            self.data.uFlags = NIF_INFO  # 탐색기가 다시 켜져 아이콘이 사라졌으면 다시 만든다
+            shell32.Shell_NotifyIconW(NIM_MODIFY, self.data)
 
     def close(self):
         shell32.Shell_NotifyIconW(NIM_DELETE, self.data)

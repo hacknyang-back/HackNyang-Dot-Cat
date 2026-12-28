@@ -53,6 +53,8 @@ def remote_command(host, script, *args):
 
 def ssh_problem(stderr):
     """ssh가 실패한 까닭을 짧은 한국어로."""
+    if "IDENTIFICATION HAS CHANGED" in stderr:
+        return "컴퓨터의 지문이 바뀌었어요. 다른 컴퓨터일 수 있으니 확인하세요"
     if "Host key verification failed" in stderr or "No ED25519 host key is known" in stderr:
         return "처음 보는 컴퓨터예요 (README의 SSH 준비)"
     if "Permission denied" in stderr:
@@ -112,7 +114,7 @@ class Tracker:
         self.machine = machine
         self.cats = {}       # key -> 화면에 보일 Session
         self.done = set()    # 일하다가 쉬는 것을 봤고, 사용자가 아직 누르지 않은 key
-        self.notified = {}   # key -> 이미 알린 상태
+        self.notified = {}   # key -> 이미 알린 (상태, 까닭)
 
     def update(self, sessions):
         """새로 읽은 목록을 받는다. 지금 알려야 할 세션들을 돌려준다."""
@@ -139,9 +141,9 @@ class Tracker:
         if s.state not in ("waiting", "done"):
             self.notified.pop(s.key, None)
             return False
-        if self.notified.get(s.key) == s.state:
+        if self.notified.get(s.key) == (s.state, s.detail):
             return False
-        self.notified[s.key] = s.state
+        self.notified[s.key] = s.state, s.detail
         return True
 
     def fail(self, error):

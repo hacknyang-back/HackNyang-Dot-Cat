@@ -1,6 +1,6 @@
 """dot-cat: 여러 컴퓨터의 Claude Code 세션을 도트 고양이로 보여 주는 작은 창.
 
-켜는 법: pythonw dotcat.pyw
+켜는 법 (PowerShell): Start-Process pythonw dotcat.pyw
 """
 import ctypes
 import os
@@ -264,8 +264,9 @@ class Panel:
         """일꾼 스레드에서 쓰는 tell. tkinter는 화면 스레드에서만 만져야 한다."""
         self.app.calls.put(lambda: self.tell(words))
 
-    def wipe(self):
-        if self.app.panel is self:
+    def wipe(self, words):
+        """보낸 글을 지운다. 그 사이에 새로 쓴 글이 있으면 그대로 둔다."""
+        if self.app.panel is self and self.text.get("1.0", "end-1c") == words:
             self.text.delete("1.0", "end")
 
     def send(self):
@@ -288,7 +289,7 @@ class Panel:
             if not put:
                 self.say(why)
                 return
-            self.app.calls.put(self.wipe)
+            self.app.calls.put(lambda: self.wipe(words))
             for _ in range(8):
                 try:
                     now = {x.key: x.state for x in sessions.probe(self.machine, self.host)}.get(s.key)
@@ -296,7 +297,7 @@ class Panel:
                     now = None
                 if now in ("busy", "waiting"):
                     self.app.watchers[self.machine].wake.set()  # 고양이도 바로 바뀌게
-                    self.say("보냈어요.")
+                    self.say("보냈어요." if now == "busy" else "글을 넣었더니 답을 기다려요. 원래 창을 확인하세요.")
                     return
                 time.sleep(1)
             self.say("글은 넣었지만 일하기 시작하는 것을 보지 못했어요. 원래 창을 확인하세요.")

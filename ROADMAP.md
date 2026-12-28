@@ -10,6 +10,7 @@
 
 - [ ] 진짜 리눅스 VM에서 SSH로 상태 읽기
 - [ ] 진짜 리눅스 VM의 tmux 안 Claude Code에 글 넣기. 특히 Ctrl+Z로 멈춘 claude를 거부하는지
+- [ ] Ctrl+G로 편집기를 연 claude가 "쉬는 중"으로 나오는지 (그렇다면 글이 편집기로 들어간다)
 - [ ] Windows 알림을 켠 PC에서 알림이 눈에 보이는지
 
 ## 해 볼 만한 것

@@ -56,6 +56,11 @@ class TrackerTest(unittest.TestCase):
         self.tracker.fail(ProbeError("unknown", ""))
         self.assertEqual(self.see("idle"), ("done", 0))
 
+    def test_new_reason_is_news(self):
+        def ask(why):
+            return len(self.tracker.update([Session("vm", "1", "waiting", "/w", 1, detail=why)]))
+        self.assertEqual([ask("허락"), ask("허락"), ask("질문")], [1, 0, 1])
+
     def test_click_puts_done_to_rest(self):
         self.see("busy")
         self.see("idle")
