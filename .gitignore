@@ -1,2 +1,5 @@
 config.json
+window.json
+dotcat.ico
+libs/
 __pycache__/

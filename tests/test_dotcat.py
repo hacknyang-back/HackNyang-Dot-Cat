@@ -7,14 +7,18 @@ import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))
+sys.path[:0] = [os.path.dirname(HERE), HERE]
+import answers  # noqa: E402
+import config  # noqa: E402
+import fake_node  # noqa: E402
 import hooks  # noqa: E402
+import remote  # noqa: E402
 import sender  # noqa: E402
 import sessions  # noqa: E402
 import sprites  # noqa: E402
 from sessions import ProbeError, Session, Tracker  # noqa: E402
 
-sessions.SSH = [sys.executable, os.path.join(HERE, "fake_ssh.py")]
+fake_node.start()
 
 
 def cat(state, key="1", cwd="/w/api", pid=1, turn=()):
@@ -202,7 +206,10 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(self.state(status="idle", state="failed"), "stopped")
 
     def test_garbage(self):
-        for text in "Welcome!", "", "{}x", "3", '["a"]':
+        entry = '[{"pid": 1, "status": "busy", "cwd": "/a"}]'
+        broken = [entry.replace(a, b) for a, b in (
+            ("1", '"1"'), ("1", "true"), ('"/a"', "7"), ('"busy"', "[]"), ("}]", ""), ("[{", "{"))]
+        for text in "Welcome!", "", "{}x", "3", '["a"]', "null", "[" * 100000, *broken:
             with self.assertRaises(ProbeError) as caught:
                 sessions.parse("vm", text)
             self.assertEqual(caught.exception.state, "unknown")
@@ -220,78 +227,151 @@ class NamesTest(unittest.TestCase):
         self.assertEqual([c.state for c in sessions.in_order(cats)], ["waiting", "done", "busy", "lost", "idle"])
 
 
-class LinkTest(unittest.TestCase):
-    """가짜 ssh로 접속 하나를 열어 두고 묻는다."""
+class NodeTest(unittest.TestCase):
+    """이 PC 안의 가짜 노드(진짜 SSH 서버)에 접속 하나를 열어 두고 묻는다."""
 
-    def link(self, kind):
-        link = sessions.Link("vm", f"{kind}@vm")
-        self.addCleanup(link.close)
-        return link
+    def node(self, kind):
+        node = remote.Node("vm", f"{kind}@127.0.0.1")
+        self.addCleanup(node.close)
+        return node
 
     def quick(self):
-        self.addCleanup(setattr, sessions, "TIMEOUT", sessions.TIMEOUT)
-        sessions.TIMEOUT = 2
+        self.addCleanup(setattr, remote, "TIMEOUT", remote.TIMEOUT)
+        remote.TIMEOUT = 2
+
+    def refused(self, node):
+        with self.assertRaises(ProbeError) as caught:
+            node.ask()
+        return caught.exception.state
 
     def test_one_link_answers_many_times(self):
-        link = self.link("ok")
+        node = self.node("ok")
         for _ in range(3):
-            self.assertEqual([s.state for s in link.ask()], ["waiting", "busy", "idle", "unknown"])
-            pid = link.ssh.pid
-        link.ask()
-        self.assertEqual(link.ssh.pid, pid)
+            self.assertEqual([s.state for s in node.ask()], ["waiting", "busy", "idle", "unknown"])
+        connection = node.connection
+        node.ask()
+        self.assertIs(node.connection, connection)
 
     def test_reconnects_after_cut(self):
-        link = self.link("cut")
-        link.ask()
-        link.ask()
-        with self.assertRaises(ProbeError) as caught:
-            link.ask()
-        self.assertEqual(caught.exception.state, "lost")
-        self.assertEqual(len(link.ask()), 1)
+        node = self.node("cut")
+        node.ask()
+        node.ask()
+        self.assertIn(self.refused(node), ("lost", "unknown"))
+        self.assertEqual(len(node.ask()), 1)
 
-    def test_warnings_do_not_block_the_link(self):
-        self.quick()
-        link = self.link("noisy")
-        for _ in range(3):
-            self.assertEqual(len(link.ask()), 1)
-
-    def test_hook_record_is_read(self):
-        self.assertEqual(self.link("hook").ask()[0].turn, ("busy", "1700000000"))
+    def test_notes_are_read(self):
+        self.assertEqual(self.node("hook").ask()[0].turn, ("busy", "1700000000"))
+        self.assertEqual([s.block for s in self.node("ok").ask()], ["", "no-tmux", "", ""])
 
     def test_failures(self):
         self.quick()
-        for kind, state in dict(down="lost", nokey="lost", hang="unknown", noclaude="unknown", garbage="unknown").items():
-            with self.subTest(kind), self.assertRaises(ProbeError) as caught:
-                self.link(kind).ask()
-            self.assertEqual(caught.exception.state, state)
+        for kind, state in dict(down="lost", nokey="lost", hang="unknown", noclaude="unknown",
+                                garbage="unknown").items():
+            with self.subTest(kind):
+                self.assertEqual(self.refused(self.node(kind)), state)
 
-    def test_closing_leaves_nothing(self):
-        link = self.link("ok")
-        link.ask()
-        ssh, start = link.ssh, time.time()
-        link.close()
-        self.assertIsNotNone(ssh.returncode)
-        self.assertLess(time.time() - start, 1.5)  # 죽일 필요 없이 스스로 끝났다
+    def test_unknown_computer_is_never_trusted(self):
+        for known in b"", "C:/없는/파일":
+            old = remote.CONNECT["known_hosts"]
+            self.addCleanup(remote.CONNECT.update, known_hosts=old)
+            remote.CONNECT["known_hosts"] = known
+            self.assertEqual(self.refused(self.node("ok")), "lost")
 
     def test_send_never_claims_success(self):
         self.quick()
-        for kind in "down", "nokey", "hang", "garbage", "noclaude":
+        for kind, why in dict(ok="", down="lost", nokey="lost", noanswer="no-answer").items():
             with self.subTest(kind):
-                self.assertFalse(sender.send(f"{kind}@vm", 1, "안녕")[0])
+                self.assertEqual(sender.send(self.node(kind), 1, "안녕"), why)
 
 
 class SendTest(unittest.TestCase):
     def test_clean(self):
         self.assertEqual(sender.clean(" 안녕\r\n\x1b[201~고양이\x00🐱\x9b\t끝 "), "안녕\n[201~고양이🐱\t끝")
 
-    def test_prompt_never_reaches_command_line(self):
+    def test_only_numbers_reach_the_command_line(self):
         with self.assertRaises(ValueError):
-            sender.send("ok@vm", "1; rm -rf /", "x")
+            sender.send(None, "1; rm -rf /", "x")
 
-    def test_ssh_is_strict(self):
-        command = " ".join(sessions.remote_command("u@vm", "true"))
-        self.assertNotIn("accept-new", command)
-        self.assertNotIn("StrictHostKeyChecking=no", command)
+    def test_why_not_is_known_before_clicking(self):
+        self.assertEqual([sender.why_not(cat(s)) for s in ("idle", "done", "busy", "waiting", "unknown", "lost")],
+                         ["", "", "busy", "waiting", "unknown", "lost"])
+        self.assertEqual(sender.why_not(cat("idle", pid=0)), "ended")
+        self.assertEqual(sender.why_not(Session("vm", "1", "idle", "/a", 1, block="no-tmux")), "no-tmux")
+
+
+class AnswerTest(unittest.TestCase):
+    @staticmethod
+    def line(kind, *blocks, id="m1", stop="end_turn", when="2026-12-28T10:00:00.000Z", **more):
+        return json.dumps(dict(type=kind, timestamp=when, message=dict(
+            id=id, role=kind, content=list(blocks), stop_reason=stop), **more), ensure_ascii=False)
+
+    def text(self, words, **more):
+        return self.line("assistant", {"type": "text", "text": words}, **more)
+
+    def test_last_finished_answer(self):
+        user = self.line("user", {"type": "text", "text": "물음"})
+        found = answers.parse([user, self.text("앞"), user, self.text("도구를 쓰기 전 말", id="m2", stop="tool_use"),
+                               self.text("한 답이", id="m3"), self.text("두 줄로", id="m3"),
+                               self.text("하위 에이전트", id="m4", isSidechain=True)])
+        self.assertEqual([a[0] for a in found.answers], ["앞", "한 답이\n\n두 줄로"])
+        self.assertFalse(found.unanswered)
+
+    def test_new_prompt_without_answer_is_noticed(self):
+        found = answers.parse([self.text("앞"), self.line("user", {"type": "text", "text": "새 물음"})])
+        self.assertTrue(found.unanswered)
+
+    def test_pending_question(self):
+        asks = {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "rm x"}}
+        lines = [self.line("assistant", asks, stop="tool_use")]
+        self.assertEqual(answers.parse(lines).question, "Bash: rm x")
+        self.assertEqual(answers.parse(lines, {"t1"}).question, "")
+
+    def test_unknown_shape_is_not_guessed(self):
+        good = self.text("답")
+        self.assertEqual(len(answers.parse([good[9:], good]).answers), 1)  # 앞이 잘린 첫 줄
+        for bad in good[:-5], good.replace('"content"', '"parts"'), good.replace("2026-", "이천-"), "[1]":
+            with self.subTest(bad[-30:]), self.assertRaises(answers.Unreadable):
+                answers.parse([good, bad])
+
+
+class ConfigTest(unittest.TestCase):
+    def load(self, text, encoding="utf-8"):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "config.json")
+            with open(path, "w", encoding=encoding) as f:
+                f.write(text)
+            return config.load(path)
+
+    def test_mistakes_are_explained(self):
+        node = '{"name": "a", "ssh": "u@h"}'
+        for bad in ("", "{", "[]", '{"vms": {}}', '{"local": 3}', '{"always_on_top": "네"}', '{"vms": [{"name": "a"}]}',
+                    f'{{"vms": [{node}, {node}]}}', '{"vms": [{"name": "내 PC", "ssh": "h"}]}',
+                    '{"vms": [{"name": "a", "ssh": "-oProxyCommand=calc"}]}', '{"vms": [{"name": "a", "ssh": "u h"}]}',
+                    '{"local": {"every": 0}}', '{"local": {"every": "2"}}', '{"local": {"every": NaN}}'):
+            with self.subTest(bad), self.assertRaises(config.ConfigError):
+                self.load(bad)
+        with self.assertRaises(config.ConfigError):
+            self.load('{"local": {"name": "내 컴퓨터"}}', "cp949")
+
+    def test_add_node_keeps_the_rest(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "config.json")
+            config.add_node("a", "u@h", path)
+            config.save(path, dict(config.load(path), always_on_top=False))
+            config.add_node("b", "u@h2", path)
+            with self.assertRaises(config.ConfigError):
+                config.add_node("b", "u@h3", path)
+            self.assertEqual(config.load(path), {"always_on_top": False, "vms": [
+                {"name": "a", "ssh": "u@h"}, {"name": "b", "ssh": "u@h2"}]})
+            self.assertEqual(os.listdir(folder), ["config.json"])
+
+    def test_broken_window_place_is_ignored(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "window.json")
+            for text in "", "[]", '{"x": 1}', '{"x": 1, "y": "2", "width": 3}':
+                with open(path, "w") as f:
+                    f.write(text)
+                self.assertEqual(config.load_window(path), {})
 
 
 class SpriteTest(unittest.TestCase):

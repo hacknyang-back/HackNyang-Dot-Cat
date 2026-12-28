@@ -1,14 +1,16 @@
-"""진짜 VM 없이 창을 구경한다: python tests/demo.py"""
+"""진짜 노드 없이 창을 구경한다: python tests/demo.py"""
 import importlib.machinery
 import importlib.util
 import os
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))
-import sessions  # noqa: E402
+sys.path[:0] = [os.path.dirname(HERE), HERE]
+import config  # noqa: E402
+import fake_node  # noqa: E402
 
-sessions.SSH = [sys.executable, os.path.join(HERE, "fake_ssh.py")]
+config.CONFIG, config.WINDOW = (os.path.join(tempfile.mkdtemp(), n) for n in ("config.json", "window.json"))
 
 
 def load_app():
@@ -19,8 +21,12 @@ def load_app():
     return module
 
 
+def nodes(kinds):
+    fake_node.start()
+    return [{"name": f"node-{kind}", "ssh": f"{kind}@127.0.0.1"} for kind in kinds]
+
+
 if __name__ == "__main__":
-    kinds = sys.argv[1:] or ["ok", "hook", "slow", "cut", "down"]
     dotcat = load_app()
     dotcat.ctypes.WinDLL("shcore").SetProcessDpiAwareness(1)
-    dotcat.App({"vms": [{"name": f"vm-{k}", "ssh": f"{k}@vm"} for k in kinds]}).root.mainloop()
+    dotcat.App({"vms": nodes(sys.argv[1:] or ["ok", "hook", "slow", "cut", "down"])}).root.mainloop()

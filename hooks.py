@@ -171,18 +171,24 @@ def main(args):
         raise ValueError
     if name == "--here":  # SSH로 건너온 뒤
         return apply(action, folder)
+    import config as settings
     import sessions
-    config = sessions.load_config(os.path.dirname(os.path.abspath(__file__)))
+    config = settings.load()
     if name == config.get("local", {}).get("name", "내 PC"):
         return apply(action, folder)
     host = next((vm["ssh"] for vm in config.get("vms", []) if vm["name"] == name), None)
     if host is None:
         sys.exit(f"config.json에 '{name}'이라는 노드가 없어요.")
+    import remote
     more = ["--folder", folder] if folder else []
-    script = 'PYTHONUTF8=1 exec python3 - "$@"'
+    script = 'PYTHONUTF8=1 python3 - "$@" 2>&1; [ $? = 0 ] || echo "실패했어요"'
     with open(__file__, "rb") as source:
-        done = subprocess.run(sessions.remote_command(host, script, action, "--here", *more), stdin=source)
-    sys.exit(done.returncode)
+        try:
+            print(remote.Node(name, host).run(script, action, "--here", *more, data=source.read()).strip())
+        except sessions.ProbeError as error:
+            sys.exit(f"{name}: {error.detail}")
+        except TimeoutError:
+            sys.exit(f"{name}: 도중에 끊겼어요. 노드의 설정을 확인하고 다시 부르세요.")
 
 
 if __name__ == "__main__":

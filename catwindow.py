@@ -1,0 +1,405 @@
+"""고양이를 누르면 열리는 창: 마지막 답을 읽고, 복사하고, 다음 글을 넣는다. 세션마다 하나씩 따로 열린다."""
+import ctypes
+import re
+import threading
+import time
+import tkinter as tk
+import unicodedata
+from tkinter import font
+
+import answers
+import realwindow
+import sender
+import sessions
+
+PAPER, INK, FAINT, ALERT = "#f6f1e7", "#3b3038", "#8a7f86", "#ffd166"
+FONT, CODE_FONT = "Malgun Gothic", "Consolas"
+RETRIES = 5  # 새 답이 아직 기록에 안 적혔으면 1초마다 이만큼 다시 읽는다
+
+
+class CatWindow:
+    def __init__(self, app, s):
+        self.app, self.id, self.node = app, (s.machine, s.key), app.watchers[s.machine].node
+        self.answers, self.shown, self.tries = [], 0, 0  # 읽은 답들, 지금 보이는 번호, 다시 읽은 횟수
+        self.reading = self.stale = False                # 읽는 중인가, 읽은 뒤에 세션이 더 일했는가
+        self.worked, self.old = 0, ""                    # 읽을 때의 "일한 횟수", 보이는 답이 새것이 아니면 그 까닭
+        self.root = tk.Toplevel(app.root, bg=PAPER, padx=8, pady=6)
+        self.root.title(f"{s.machine} · {app.names.get(self.id, '')}")
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+
+        self.title = self.label(size=9, bold=True)
+        self.asking = self.label()                       # 무엇을 묻는지. 기다릴 때만 보인다
+        bar = self.row()
+        self.when = tk.Label(bar, bg=PAPER, fg=FAINT, font=(FONT, 8), anchor="w", justify="left")
+        self.when.pack(side="left")
+        self.all_button = self.button(bar, "전체 복사", self.copy_all, "right")
+        self.load_button = self.button(bar, "다시 읽기", self.load, "right")
+        self.next_button = self.button(bar, "▶", lambda: self.turn_page(1), "right")
+        self.back_button = self.button(bar, "◀ 앞의 답", lambda: self.turn_page(-1), "right")
+
+        bottom = self.row(side="bottom")
+        self.send_button = self.button(bottom, "보내기 (Ctrl+Enter)", self.send)
+        self.button(bottom, "진짜 창 열기", self.open_real)
+        self.note = self.label(side="bottom")
+        self.text = tk.Text(self.root, height=6, width=10, font=(FONT, 10), wrap="word", undo=True)
+        self.text.pack(side="bottom", fill="x", pady=4)
+        self.text.insert("1.0", app.drafts.get(self.id, ""))
+        self.text.bind("<Control-Return>", lambda _: self.send() or "break")
+        self.text.bind("<Control-Key>", self.keep_hangul)
+
+        frame = tk.Frame(self.root)
+        frame.pack(fill="both", expand=True)
+        self.view = AnswerView(frame, self.copy, app.unit)
+        self.root.bind("<Configure>", self.rewrap)
+        self.place()
+        self.load()
+        self.refresh()
+
+    # ---- 화면 조각 ----
+
+    def label(self, size=9, bold=False, bg=PAPER, side="top"):
+        made = tk.Label(self.root, bg=bg, fg=INK, font=(FONT, size, "bold" if bold else "normal"), anchor="w",
+                        justify="left")
+        made.pack(fill="x", side=side)
+        return made
+
+    def row(self, side="top"):
+        made = tk.Frame(self.root, bg=PAPER)
+        made.pack(fill="x", side=side, pady=3)
+        return made
+
+    @staticmethod
+    def button(row, text, command, side="left"):
+        made = tk.Button(row, text=text, command=command, font=(FONT, 9))
+        made.pack(side=side, padx=2)
+        return made
+
+    def place(self):
+        """냥이 창의 왼쪽에, 이미 열린 창들과 나란히 놓는다."""
+        px, main = self.app.px, self.app.root
+        width, height = px(470), px(600)
+        left, top, right, bottom = self.app.work_area()
+        x = main.winfo_x() - (width + px(12)) * (len(self.app.windows) + 1)
+        x = max(left, min(x, right - width)) + (px(24) * len(self.app.windows) if x < left else 0)
+        y = max(top, min(main.winfo_y(), bottom - height - px(40)))
+        self.root.geometry(f"{width}x{height}+{x}+{y}")
+        self.root.minsize(px(330), px(330))
+
+    def rewrap(self, event):
+        if event.widget is self.root:
+            for made in self.title, self.asking, self.note:
+                made.config(wraplength=event.width - self.app.px(24))
+            self.when.config(wraplength=max(self.app.px(110), event.width - self.app.px(290)))
+
+    def keep_hangul(self, event):
+        """Ctrl을 누르면 조합 중이던 글자가 "Ctrl+글"로 들어오고 tkinter는 그것을 버린다. 받아서 넣는다."""
+        if event.char and ord(event.char[0]) > 127:
+            self.text.insert("insert", event.char)
+            return "break"
+
+    # ---- 상태 (0.6초마다 불린다) ----
+
+    def session(self):
+        return self.app.trackers[self.id[0]].cats.get(self.id[1])
+
+    def refresh(self):
+        s = self.session()
+        state = " · ".join(filter(None, [sessions.LABEL[s.state], s.detail])) if s else "끝난 세션이에요"
+        self.title.config(text=f"{self.id[0]} — {state}" + (f"\n{s.cwd}" if s else ""))
+        why, busy = sender.why_not(s), self.app.is_sending(self.id)
+        self.send_button.config(state="disabled" if why or busy else "normal")
+        if why and not busy and self.note["text"] in ("", *map(self.explain, sender.WHY_NOT)):
+            self.note.config(text=self.explain(why))
+        elif not why and self.note["text"] in map(self.explain, sender.WHY_NOT) and not self.app.failed(self.id):
+            self.note.config(text="")
+        if s is None or s.state != "waiting":
+            self.ask("")  # 물음이 끝났다. 남겨 두면 다음 물음과 헷갈린다
+        if s and not self.reading and (s.state in ("busy", "waiting") or self.count() != self.worked):
+            self.stale = True  # 읽은 뒤에 더 일했다. 보이는 답은 이제 앞의 답이다
+            self.head()
+
+    @staticmethod
+    def explain(why):
+        short, how = sender.WHY_NOT[why]
+        return f"글을 넣을 수 없어요 — {short}. {how}"
+
+    def count(self):
+        return self.app.trackers[self.id[0]].worked[self.id[1]]
+
+    # ---- 읽기 ----
+
+    def load(self, again=False):
+        """마지막 답을 가져온다. 누를 때만 부른다."""
+        s = self.session()
+        if self.reading or s is None:
+            return
+        self.tries = self.tries + 1 if again else 0
+        self.reading, self.worked, self.stale = True, self.count(), False
+        self.load_button.config(state="disabled")
+        self.when.config(text="읽는 중…", bg=PAPER)
+        threading.Thread(target=self.fetch, args=(s,), daemon=True).start()
+
+    def fetch(self, s):
+        """일꾼 스레드. 결과는 화면 스레드로 넘긴다."""
+        try:
+            found, problem = answers.read(s.talk, self.node), ""
+        except answers.Unreadable as error:
+            found, problem = None, str(error)
+        except (sessions.ProbeError, TimeoutError, OSError):
+            found, problem = None, "그 컴퓨터에 닿지 않아요"
+        self.app.calls.put(lambda: self.loaded(found, problem))
+
+    def loaded(self, found, problem):
+        if self.app.windows.get(self.id) is not self:
+            return
+        self.reading = False
+        self.load_button.config(state="normal")
+        s = self.session()
+        self.old = ""
+        if found is None:
+            self.answers = []
+            self.view.fill("")
+            self.ask("")
+            self.old = f"읽지 못했어요 — {problem}"
+        else:
+            late = time.time() - found.now  # 그 컴퓨터와 이 PC의 시계 차이
+            self.answers = [(text, when + late) for text, when in found.answers]
+            began = self.app.trackers[self.id[0]].began.get(self.id[1], 0)
+            resting = s and s.state in ("idle", "done", "stopped")
+            if not self.answers:
+                self.old = "아직 끝난 답이 없어요"
+            elif resting and found.unanswered:
+                self.old = "마지막에 넣은 글에는 답이 없어요 (멈췄거나 아직 안 적혔어요). 아래는 앞의 답이에요"
+            elif resting and self.answers[-1][1] < began:
+                self.old = "새 답이 아직 기록에 없어요. 아래는 앞의 답이에요"
+            self.shown = len(self.answers) - 1
+            self.show_page()
+            waiting = s and s.state == "waiting"
+            self.ask(f"묻고 있어요 — {found.question or '무엇인지는 읽지 못했어요.'}\n"
+                     "답은 [진짜 창 열기]로 가서 하세요." if waiting else "")
+        if self.old and s and s.state == "done" and self.tries < RETRIES:
+            self.root.after(1000, lambda: self.load(again=True))
+        self.stale = bool(s) and self.count() != self.worked
+        self.head()
+        self.app.seen(self.id)
+
+    def ask(self, text):
+        self.asking.config(text=text, bg=ALERT if text else PAPER)
+
+    def head(self):
+        """지금 보이는 답이 언제 것이고, 새것인지."""
+        s = self.session()
+        busy, waiting = s and s.state == "busy", s and s.state == "waiting"
+        warn = self.old
+        if self.stale and not busy and not (waiting and self.asking["text"]):
+            warn = "묻는 것이 생겼어요. [다시 읽기]를 누르세요" if waiting else "새 답이 나왔어요. [다시 읽기]를 누르세요"
+        elif busy:
+            warn = "지금 일하는 중이에요." + (" 아래는 앞의 답이에요" if self.answers else "")
+        lines = [warn] if warn else []
+        if self.answers:
+            when = self.answers[self.shown][1]
+            minutes = max(0, int(time.time() - when) // 60)
+            ago = "방금" if minutes == 0 else f"{minutes}분 전" if minutes < 60 else f"{minutes // 60}시간 전"
+            page = "" if self.shown == len(self.answers) - 1 else f" · 끝에서 {len(self.answers) - self.shown}번째 답"
+            lines.append(f"답한 때 {time.strftime('%m-%d %H:%M:%S', time.localtime(when))} ({ago}){page}")
+        self.when.config(text="\n".join(lines), bg=ALERT if warn else PAPER, fg=INK if warn else FAINT)
+
+    def turn_page(self, step):
+        if 0 <= self.shown + step < len(self.answers):
+            self.shown += step
+            self.show_page()
+            self.head()
+
+    def show_page(self):
+        self.view.fill(self.answers[self.shown][0] if self.answers else "")
+        self.all_button.config(state="normal" if self.answers else "disabled")
+        self.back_button.config(state="normal" if self.shown > 0 else "disabled")
+        self.next_button.config(state="normal" if self.shown < len(self.answers) - 1 else "disabled")
+
+    # ---- 복사, 보내기, 진짜 창 ----
+
+    def copy_all(self):
+        if self.answers:
+            self.copy(self.answers[self.shown][0])
+
+    def copy(self, text):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        self.note.config(text=f"복사했어요 ({len(text):,}자)")
+
+    def send(self):
+        s = self.session()
+        finish_hangul(self.text)
+        words = self.text.get("1.0", "end-1c")
+        if self.app.is_sending(self.id) or not sender.clean(words):
+            return
+        why = sender.why_not(s)
+        if why:
+            self.note.config(text=self.explain(why))
+            return
+        self.note.config(text="보내는 중…")
+        self.app.deliver(s, words)
+        self.refresh()
+
+    def sent(self, words):
+        """들어간 것을 확인했다. 그 사이에 새로 쓴 글은 지우지 않는다."""
+        if self.text.get("1.0", "end-1c") == words:
+            self.text.delete("1.0", "end")
+
+    def open_real(self):
+        s = self.session()
+        if s is None or s.state == "lost" or not s.pid:
+            self.note.config(text="지금은 그 창을 열 수 없어요. 끝났거나 연결이 끊겼어요.")
+        elif s.block == "background":
+            self.note.config(text="창 없이 도는 세션이에요. 터미널에서 claude agents로 여세요.")
+        elif s.block == "no-tmux":
+            self.note.config(text="tmux 밖에서 켠 세션이라 여기서 붙을 수 없어요. 그 창을 켠 터미널에서 여세요.")
+        elif self.node:
+            try:
+                realwindow.open_tmux(self.node.address, s.pid)
+                self.note.config(text="새 터미널에서 열고 있어요. 떠날 때는 Ctrl+B를 누르고 D를 누르세요.")
+            except OSError:
+                self.note.config(text="ssh를 찾지 못해 터미널을 열 수 없어요.")
+        else:
+            self.note.config(text="창을 찾는 중…")
+            threading.Thread(target=self.find_real, args=(s.pid,), daemon=True).start()
+
+    def find_real(self, pid):
+        try:
+            window = realwindow.find(pid)
+        except (OSError, ValueError, realwindow.subprocess.SubprocessError):
+            window = 0
+        self.app.calls.put(lambda: self.found_real(window))
+
+    def found_real(self, window):
+        opened = window and realwindow.bring(window)
+        if self.app.windows.get(self.id) is self:
+            self.note.config(text="그 창을 앞으로 가져왔어요. 탭이 여럿이면 탭은 직접 고르세요." if opened
+                             else "그 창을 찾지 못했어요. 작업 표시줄에서 직접 여세요.")
+
+    def keep_draft(self):
+        self.app.drafts[self.id] = self.text.get("1.0", "end-1c")
+
+    def close(self):
+        finish_hangul(self.text)
+        self.keep_draft()
+        self.app.windows.pop(self.id, None)
+        self.root.destroy()
+
+
+class AnswerView:
+    """원문을 그대로 보여 준다. 표와 코드의 줄은 빈 그림을 끼워 맞춘다.
+
+    빈 그림과 [복사] 단추는 글자가 아니라서, 골라서 복사해도 원문만 나온다.
+    """
+
+    def __init__(self, frame, copy, unit):
+        self.copy, self.blanks, self.buttons = copy, {}, []
+        self.text = tk.Text(frame, width=10, height=5, font=(FONT, 10), wrap="none", bg="white", fg=INK, padx=8, pady=6)
+        down = tk.Scrollbar(frame, command=self.text.yview)
+        side = tk.Scrollbar(frame, orient="horizontal", command=self.text.xview)
+        self.text.config(yscrollcommand=down.set, xscrollcommand=side.set)
+        down.pack(side="right", fill="y")
+        side.pack(side="bottom", fill="x")
+        self.text.pack(fill="both", expand=True)
+        self.font = font.Font(root=self.text, family=CODE_FONT, size=10)
+        # 줄바꿈은 보통 글에만 준다. 거꾸로 하면 Tk가 표에 끼운 빈 그림마다 줄을 끊는다.
+        self.text.tag_config("prose", wrap="word")
+        self.text.tag_config("fixed", font=self.font)
+        self.text.tag_config("code", background="#f1efe9")
+        self.text.tag_config("head", font=(FONT, 11, "bold"))
+        self.text.bind("<Key>", self.read_only)
+        self.text.bind("<<Paste>>", lambda _: "break")
+        self.text.bind("<<Cut>>", lambda _: "break")
+
+    @staticmethod
+    def read_only(event):
+        control = event.state & 4
+        if event.keysym in ("Up", "Down", "Left", "Right", "Prior", "Next", "Home", "End") or (
+                control and event.keysym.lower() in ("c", "a", "insert")):
+            return None
+        return "break"
+
+    def fill(self, raw):
+        for button in self.buttons:
+            button.destroy()
+        self.buttons.clear()
+        self.text.delete("1.0", "end")
+        lines, i = raw.split("\n"), 0
+        while i < len(lines):
+            stop = self.code_end(lines, i)
+            if stop:
+                self.add_code(lines[i:stop])
+            elif stop := self.table_end(lines, i):
+                self.add_table(lines[i:stop])
+            else:
+                stop = i + 1
+                self.text.insert("end", lines[i] + "\n", ("prose", "head") if re.match(r"#{1,6} ", lines[i]) else "prose")
+            i = stop
+        self.text.delete("end-2c")  # 마지막 줄 뒤에 붙인 줄바꿈 하나
+        self.text.yview_moveto(0)
+
+    @staticmethod
+    def code_end(lines, start):
+        """start가 ``` 줄이면 블록이 끝난 다음 줄 번호, 아니면 0."""
+        fence = re.match(r"\s*(`{3,}|~{3,})([^`]*)$", lines[start])
+        if not fence:
+            return 0
+        closing = re.compile(rf"\s*{re.escape(fence[1][0])}{{{len(fence[1])},}}\s*$")
+        return next((i + 1 for i in range(start + 1, len(lines)) if closing.match(lines[i])), len(lines))
+
+    @staticmethod
+    def table_end(lines, start):
+        """start가 표의 머리줄이면 표가 끝난 다음 줄 번호, 아니면 0."""
+        if start + 1 >= len(lines) or "|" not in lines[start] or "-" not in lines[start + 1] or \
+                not re.fullmatch(r"\s*\|?(\s*:?-+:?\s*\|)*\s*:?-+:?\s*\|?\s*", lines[start + 1]):
+            return 0
+        return next((i for i in range(start + 2, len(lines)) if "|" not in lines[i]), len(lines))
+
+    def add_code(self, lines):
+        indent = len(lines[0]) - len(lines[0].lstrip())
+        closed = len(lines) > 1 and re.fullmatch(r"\s*(`{3,}|~{3,})\s*", lines[-1])
+        inside = "\n".join(re.sub(rf"^\s{{0,{indent}}}", "", x) for x in (lines[1:-1] if closed else lines[1:]))
+        button = tk.Button(self.text, text="복사", font=(FONT, 8), cursor="arrow", command=lambda: self.copy(inside))
+        self.buttons.append(button)
+        self.text.window_create("end", window=button)
+        for line in lines:
+            # 한글 한 글자가 영문 두 칸이 되게 맞춘다. 그래야 글자로 그린 그림이 어긋나지 않는다.
+            for part in re.split(r"([ᄀ-ᇿ⺀-鿿가-힯豈-﫿＀-｠]+)", line):
+                self.text.insert("end", part, ("fixed", "code"))
+                if part and unicodedata.east_asian_width(part[0]) in "WF":
+                    self.blank(2 * self.font.measure("0") * len(part) - self.font.measure(part), "code")
+            self.text.insert("end", "\n", ("fixed", "code"))
+
+    def add_table(self, lines):
+        rows = [re.findall(r"(?:\\.|[^|\\])*\|?", line)[:-1] for line in lines]  # 칸마다 "내용|"
+        sizes = [[self.font.measure(cell) for cell in row] for row in rows]
+        widest = [max(row[i] for row in sizes if i < len(row)) for i in range(max(map(len, sizes)))]
+        for row, size in zip(rows, sizes):
+            for i, cell in enumerate(row):
+                bar = cell.endswith("|")
+                self.text.insert("end", cell[:-1] if bar else cell, "fixed")
+                if bar:
+                    self.blank(widest[i] - size[i])
+                    self.text.insert("end", "|", "fixed")
+            self.text.insert("end", "\n", "fixed")
+
+    def blank(self, width, *tags):
+        """글자가 아닌 빈칸."""
+        if width > 0:
+            if width not in self.blanks:
+                self.blanks[width] = tk.PhotoImage(master=self.text, width=width, height=1)
+            self.text.image_create("end", image=self.blanks[width])
+            for tag in ("fixed", *tags):
+                self.text.tag_add(tag, "end-2c")
+
+
+def finish_hangul(widget):
+    """조합 중인 마지막 한글 글자를 칸에 확정한다. 이것이 없으면 "한글"이 "한"만 간다."""
+    imm = ctypes.WinDLL("imm32")
+    imm.ImmGetContext.restype = ctypes.c_void_p
+    hwnd = ctypes.c_void_p(widget.winfo_id())
+    context = ctypes.c_void_p(imm.ImmGetContext(hwnd))
+    imm.ImmNotifyIME(context, 0x15, 1, 0)  # NI_COMPOSITIONSTR, CPS_COMPLETE
+    imm.ImmReleaseContext(hwnd, context)
+    widget.update()

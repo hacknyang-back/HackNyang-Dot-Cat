@@ -11,7 +11,8 @@ import unicodedata
 import sessions
 
 # $1 = claude의 프로세스 번호, $2 = 글의 바이트 수. 마지막에 "OK"나 "NO 까닭"을 찍는다.
-SCRIPT = sessions.REMOTE_PATH + r'''
+SCRIPT = r'''
+PATH="$HOME/.local/bin:$HOME/.npm-global/bin:/usr/local/bin:$PATH"
 pid=$1 size=$2 socket=
 buffer=dot-cat-$$
 no() {
@@ -55,7 +56,7 @@ pane=$1
 [ "$2" = 0 ] || no scrolling
 [ "$3" = 0 ] || no synchronized   # 켜져 있으면 Enter가 옆 칸에도 눌린다
 
-# 3. 표준 입력 -> 버퍼 -> 붙여 넣기(-p: 여러 줄도 한 덩어리로, -d: 버퍼는 지운다) -> Enter
+# 3. 표준 입력 -> 버퍼 -> 붙여 넣기(-p: 여러 줄도 한 덩어리로, -d: 버퍼는 지운다)
 tmux -S "$socket" load-buffer -b "$buffer" - || no paste-failed
 # 오는 길에 접속이 끊겨 앞부분만 왔으면 버린다.
 [ "$(tmux -S "$socket" save-buffer -b "$buffer" - </dev/null | wc -c)" -eq "$size" ] || no cut-off
@@ -64,23 +65,46 @@ ready || no not-idle              # 물어본 때와 넣는 때 사이가 짧도
 tmux -S "$socket" paste-buffer -S -p -d -b "$buffer" -t "$pane" </dev/null 2>/dev/null ||
     tmux -S "$socket" paste-buffer -p -d -b "$buffer" -t "$pane" </dev/null || no paste-failed
 sleep 0.5
-ready || no enter-failed          # 그 사이에 허락 창이 떴으면 Enter를 누르지 않는다
-tmux -S "$socket" send-keys -t "$pane" Enter </dev/null || no enter-failed
+ready || no not-pressed
+
+# 4. Enter가 아니라 Ctrl+X Enter로 보낸다. Claude Code의 글 칸에서는 "보내기"지만 허락 창에서는 아무 일도 하지 않는다.
+#    그래서 바로 이 순간에 허락 창이 떠도 "허락"이 눌리지 않는다. (chat:queueSubmit, 2.1.247부터)
+tmux -S "$socket" send-keys -t "$pane" C-x Enter </dev/null || no not-pressed
 echo OK
 '''
 
+# 이름: (고양이 아래에 보일 짧은 까닭, 어떻게 하면 되는지)
 WHY_NOT = {
-    "not-idle": "지금은 글을 받을 수 없어서 보내지 않았어요. 원래 창에서 답하세요.",
-    "not-foreground": "claude가 터미널 맨 앞에 있지 않아서 보내지 않았어요.",
-    "editor": "편집기 같은 다른 프로그램이 열려 있어서 보내지 않았어요. 원래 창에서 닫고 다시 보내세요.",
-    "no-tmux": "tmux 밖의 세션이라 글을 넣을 수 없어요.",
-    "no-console": "콘솔 창이 아니거나 관리자 권한으로 켠 창이라 글을 넣을 수 없어요.",
-    "scrolling": "그 tmux 칸이 스크롤 중이라 보내지 않았어요. q를 눌러 나온 뒤 다시 보내세요.",
-    "synchronized": "tmux의 칸 동기화(synchronize-panes)가 켜져 있어서 보내지 않았어요.",
-    "cut-off": "글이 끝까지 가지 않아 넣지 않았어요. 다시 보내 보세요.",
-    "paste-failed": "붙여 넣지 못했어요. 원래 창을 확인하세요.",
-    "enter-failed": "글은 붙였지만 Enter는 누르지 않았어요. 원래 창을 확인하세요.",
+    # 누르기 전에 알 수 있는 것
+    "waiting": ("답을 기다려요", "[진짜 창 열기]로 가서 답한 뒤에 넣을 수 있어요."),
+    "busy": ("일하는 중이에요", "끝나면 넣을 수 있어요."),
+    "unknown": ("상태를 몰라요", "상태가 다시 보이면 넣을 수 있어요."),
+    "lost": ("연결이 끊겼어요", "다시 이어지면 넣을 수 있어요."),
+    "ended": ("끝난 세션이에요", "새 세션을 켜세요."),
+    "no-tmux": ("tmux 밖이에요", "그 창에서 /exit로 끄고 tmux 안에서 claude --continue로 다시 켜면 넣을 수 있어요."),
+    "background": ("창 없는 세션이에요", "터미널에서 claude agents로 열어 답하세요."),
+    # 보내다가 알게 되는 것
+    "not-idle": ("받을 수 없는 때예요", "그 사이에 일을 시작했거나 답을 기다려요. 조금 뒤에 다시 보내세요."),
+    "not-foreground": ("claude가 뒤에 있어요", "그 터미널에서 fg를 쳐 claude를 앞으로 가져온 뒤 다시 보내세요."),
+    "editor": ("편집기가 열려 있어요", "그 창의 편집기를 닫고 다시 보내세요."),
+    "no-console": ("닿을 수 없는 창이에요", "관리자 권한으로 켰거나 콘솔이 아닌 창이에요. 그 창에서 직접 쓰세요."),
+    "scrolling": ("스크롤 중이에요", "그 tmux 칸에서 q를 눌러 나온 뒤 다시 보내세요."),
+    "synchronized": ("칸이 묶여 있어요", "tmux의 synchronize-panes를 끄고 다시 보내세요."),
+    "cut-off": ("글이 잘려 왔어요", "넣지 않았어요. 다시 보내 보세요."),
+    "paste-failed": ("붙여 넣지 못했어요", "[진짜 창 열기]로 확인하세요."),
+    "not-pressed": ("보내기를 못 눌렀어요", "글은 그 창의 글 칸에 있어요. 거기서 Enter를 누르세요."),
+    "no-start": ("시작을 못 봤어요", "글이 그 창의 글 칸에 남아 있을 수 있어요. [진짜 창 열기]로 보고, 없으면 다시 보내세요."),
+    "no-answer": ("들어갔는지 몰라요", "도중에 끊겼어요. [진짜 창 열기]로 확인하고 다시 보내세요."),
 }
+
+
+def why_not(s):
+    """이 세션에 지금 글을 넣을 수 없는 까닭의 이름. 넣을 수 있으면 ""."""
+    if s is not None and s.state in ("lost", "unknown"):
+        return s.state
+    if s is None or not s.pid:
+        return "ended"
+    return s.block or (s.state if s.state in WHY_NOT else "")
 
 
 def clean(text):
@@ -90,29 +114,25 @@ def clean(text):
     return "".join(c for c in text if c in "\n\t" or unicodedata.category(c) != "Cc").strip()
 
 
-def send(host, pid, text):
-    """(넣었는가, 못 넣은 까닭). "넣었다"가 "일하기 시작했다"는 뜻은 아니다.
+def send(node, pid, text):
+    """글을 넣고 보내기를 누른다. 성공하면 "", 못 했으면 WHY_NOT의 이름.
 
-    host가 None이면 이 PC의 세션이다.
+    성공은 "눌렀다"는 뜻이다. 정말 일하기 시작했는지는 상태를 보고 안다. node가 None이면 이 PC의 세션이다.
     """
-    text = clean(text).encode("utf-8")
-    if host:
-        command = sessions.remote_command(host, SCRIPT, str(int(pid)), str(len(text)))
-    else:
-        here = os.path.dirname(os.path.abspath(__file__))
-        command = [sys.executable, os.path.join(here, "win_send.py"), str(int(pid))]
+    data = clean(text).encode("utf-8")
     try:
-        done = subprocess.run(command, input=text, capture_output=True,
-                              timeout=sessions.TIMEOUT, creationflags=sessions.NO_WINDOW)
-    except (subprocess.TimeoutExpired, OSError):
-        return False, "응답이 없어요. 글이 들어갔는지 모르니 원래 창을 확인하세요."
-    if host and done.returncode == 255:
-        why = sessions.ssh_problem(done.stderr.decode("utf-8", "replace"))
-        if why == sessions.UNREACHABLE:  # 도중에 끊겼을 수도 있다
-            why += ". 글이 들어갔는지 모르니 원래 창을 확인하세요."
-        return False, why
-    answer = done.stdout.decode("utf-8", "replace").split()
-    if answer[-1:] == ["OK"]:
-        return True, ""
-    code = answer[-1] if answer[-2:-1] == ["NO"] else "unknown"
-    return False, WHY_NOT.get(code, "보내지 못했어요. 원래 창을 확인하세요.")
+        if node:
+            answer = node.run(SCRIPT, str(int(pid)), str(len(data)), data=data)
+        else:
+            here = os.path.dirname(os.path.abspath(__file__))
+            answer = subprocess.run([sys.executable, os.path.join(here, "win_send.py"), str(int(pid))], input=data,
+                                    capture_output=True, timeout=sessions.TIMEOUT,
+                                    creationflags=sessions.NO_WINDOW).stdout.decode("utf-8", "replace")
+    except sessions.ProbeError:
+        return "lost"  # 접속을 못 했으니 아무것도 들어가지 않았다
+    except (TimeoutError, subprocess.TimeoutExpired, OSError):
+        return "no-answer"
+    words = answer.split()
+    if words[-1:] == ["OK"]:
+        return ""
+    return words[-1] if words[-2:-1] == ["NO"] and words[-1] in WHY_NOT else "no-answer"

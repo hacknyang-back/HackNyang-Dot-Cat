@@ -16,7 +16,6 @@ import sessions
 KEY_EVENT = 1
 LINE_INPUT, VT_INPUT = 0x2, 0x200          # 콘솔 입력 모드
 READ_WRITE, SHARE, OPEN_EXISTING = 0xC0000000, 3, 3
-QUERY = 0x1000                             # PROCESS_QUERY_LIMITED_INFORMATION
 
 
 class KeyRecord(ctypes.Structure):  # INPUT_RECORD 가운데 KEY_EVENT만 쓴다
@@ -25,40 +24,28 @@ class KeyRecord(ctypes.Structure):  # INPUT_RECORD 가운데 KEY_EVENT만 쓴다
 
 
 kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-kernel.CreateFileW.restype = kernel.OpenProcess.restype = wintypes.HANDLE
+kernel.CreateFileW.restype = wintypes.HANDLE
 kernel.GetConsoleMode.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
 kernel.WriteConsoleInputW.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
                                       ctypes.POINTER(wintypes.DWORD)]
-kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(ctypes.c_uint64)] * 4
-kernel.CloseHandle.argtypes = [wintypes.HANDLE]
 
 
 def ready(pid):
     """지금 글을 받을 수 있는가? 허락을 묻는 화면이면 안 된다."""
     s = next((s for s in sessions.ask_here("") if s.pid == pid), None)
-    if s is None or ":" not in s.key:  # 백그라운드 세션은 창이 없다
+    if s is None or s.block:
         return False
     return s.state == "idle" or (s.state == "busy" and s.turn[:1] in (("done-bg",), ("idle",)))
-
-
-def born(pid):
-    """프로세스가 시작한 때. 알 수 없으면 아주 나중으로 친다 (그러면 보내지 않는다)."""
-    times = [ctypes.c_uint64() for _ in range(4)]
-    handle = kernel.OpenProcess(QUERY, False, pid)
-    known = handle and kernel.GetProcessTimes(handle, *times)
-    if handle:
-        kernel.CloseHandle(handle)
-    return times[0].value if known else float("inf")
 
 
 def someone_else(pid):
     """claude보다 나중에 시작해 같은 콘솔을 쓰는 프로그램(편집기 따위)이 있는가?"""
     pids = (wintypes.DWORD * 256)()
     count = kernel.GetConsoleProcessList(pids, 256)
-    claude = born(pid)
-    if not 0 < count <= 256 or claude == float("inf"):
+    times = {p: sessions.born(p) for p in pids[:count] if p != os.getpid()} if count <= 256 else {}
+    if not times.get(pid) or None in times.values():
         return True  # 알 수 없으면 있는 것으로 친다
-    return any(born(p) > claude for p in pids[:count] if p != os.getpid())
+    return any(time > times[pid] for time in times.values())
 
 
 def write(console, text):
@@ -87,8 +74,9 @@ def main(pid, text):
     if not write(console, "\x1b[200~" + text.replace("\n", "\r") + "\x1b[201~"):
         return "NO paste-failed"
     time.sleep(0.5)
-    if not ready(pid) or someone_else(pid) or not write(console, "\r"):
-        return "NO enter-failed"
+    # Enter가 아니라 Ctrl+X Enter다. 허락 창에서는 아무 일도 하지 않는다 (sender.py의 4번).
+    if not ready(pid) or someone_else(pid) or not write(console, "\x18") or not write(console, "\r"):
+        return "NO not-pressed"
     return "OK"
 
 
