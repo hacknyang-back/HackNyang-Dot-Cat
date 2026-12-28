@@ -293,10 +293,10 @@ class Panel:
         return s is not None and s.state in ("idle", "done", "stopped") and s.pid
 
     def check_sent(self, s):
-        """보낸 세션이 정말 일하기 시작했는지 본다. 봤을 때만 "보냈어요"라고 한다."""
+        """보낸 세션이 정말 일하기 시작했는지 본다. 봤을 때만 그렇게 말한다."""
         before, until = self.sent
         if self.app.trackers[self.machine].worked[self.key] > before:
-            self.tell("보냈어요.")
+            self.tell("글을 넣었고, 일하기 시작했어요.")
         elif s and s.state == "waiting":
             self.tell("글을 넣었더니 답을 기다려요. 원래 창을 확인하세요.")
         elif time.monotonic() > until:
@@ -331,11 +331,13 @@ class Panel:
 
     def deliver(self, pid, words, before):
         """일꾼 스레드에서 글을 넣는다. tkinter는 화면 스레드에서만 만져야 하므로 결과는 큐로 넘긴다."""
-        put, _, why = sender.send(self.host, pid, words)
+        put, why = sender.send(self.host, pid, words)
         self.app.calls.put(lambda: self.delivered(put, why, words, before))
 
     def delivered(self, put, why, words, before):
-        if self.app.panel is not self:  # 칸이 이미 닫혔다
+        if self.app.panel is not self:  # 칸이 이미 닫혔다. 못 보낸 것은 그래도 알린다
+            if not put:
+                self.app.toaster.show(self.machine, why)
             return
         if not put:
             self.busy = False

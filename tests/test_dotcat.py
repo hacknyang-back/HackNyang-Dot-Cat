@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+import tempfile
 import time
 import unittest
 
@@ -125,8 +126,21 @@ class HookTest(unittest.TestCase):
         self.tracker.fail(ProbeError("lost", ""))
         self.assertEqual(self.see("idle", "done", "20"), ("done", "", 1))
 
+    def test_other_stop_hook_keeps_claude_working(self):
+        self.see("busy", "busy", "10")
+        self.assertEqual(self.see("busy", "done", "20"), ("busy", "", 0))
+        self.assertEqual(self.see("busy", "done", "30"), ("busy", "", 0))
+        self.assertEqual(self.see("idle", "done", "30"), ("done", "", 1))
+
+    def test_claude_works_again_by_itself(self):
+        self.see("busy", "busy", "10")
+        self.see("busy", "done-bg", "20")
+        self.assertEqual(self.see("busy", "busy", "25"), ("busy", "", 0))      # 도구를 썼다
+        self.assertEqual(self.see("idle", "done", "30"), ("done", "", 1))
+
     def test_api_error(self):
         self.see("busy", "busy", "10")
+        self.assertEqual(self.see("busy", "failed", "11"), ("busy", "", 0))
         self.assertEqual(self.see("idle", "failed", "11"), ("stopped", "오류로 끝났어요", 1))
         self.tracker.seen("1")
         self.assertEqual(self.see("idle", "failed", "11"), ("idle", "", 0))
@@ -156,6 +170,16 @@ class HookInstallTest(unittest.TestCase):
         added["hooks"]["Stop"][0]["hooks"].append({"type": "command", "command": "my-stop"})
         self.assertEqual(hooks.without_ours(added), {"hooks": {"Stop": [
             {"hooks": [{"type": "command", "command": "my-stop"}]}]}})
+
+    def test_someone_elses_dot_cat_is_kept(self):
+        theirs = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "sh ~/src/dot-cat/hook.sh"}]}]}}
+        self.assertEqual(hooks.without_ours(theirs), theirs)
+        with tempfile.TemporaryDirectory() as home:
+            os.mkdir(os.path.join(home, "state"))
+            for name in "hook.sh", "my-notes.txt":
+                open(os.path.join(home, name), "w").close()
+            hooks.clear(home)
+            self.assertEqual(os.listdir(home), ["my-notes.txt"])
 
     def test_old_version_gets_no_unknown_hook(self):
         self.assertNotIn("Interrupt", hooks.with_ours({}, (2, 1, 300))["hooks"])
@@ -224,6 +248,12 @@ class LinkTest(unittest.TestCase):
             link.ask()
         self.assertEqual(caught.exception.state, "lost")
         self.assertEqual(len(link.ask()), 1)
+
+    def test_warnings_do_not_block_the_link(self):
+        self.quick()
+        link = self.link("noisy")
+        for _ in range(3):
+            self.assertEqual(len(link.ask()), 1)
 
     def test_hook_record_is_read(self):
         self.assertEqual(self.link("hook").ask()[0].turn, ("busy", "1700000000"))

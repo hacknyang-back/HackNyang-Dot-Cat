@@ -57,5 +57,7 @@ elif kind == "cut" and serving:      # 두 번 답하고 끊긴다
     serve(lambda turn: [ONE] if turn < 2 else sys.exit(255))
 elif kind == "hook" and serving:     # 답은 끝났고 뒤에서 서버가 돈다
     serve(lambda turn: [ONE, f"{'busy' if turn < 2 else 'done-bg'} 17000000{min(turn, 2):02} s201"])
+elif kind == "noisy" and serving:    # 부를 때마다 경고를 잔뜩 찍는다
+    serve(lambda turn: print("warning " * 20000, file=sys.stderr) or [ONE])
 elif kind == "crowd" and serving:    # 고양이가 아주 많다
     serve(lambda turn: [[entry(300 + i, f"/home/me/p{i}", status="idle") for i in range(12)]])

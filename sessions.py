@@ -10,6 +10,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import tempfile
 import threading
 from collections import Counter
 from dataclasses import dataclass, replace
@@ -27,7 +28,7 @@ REMOTE_PATH = 'PATH="$HOME/.local/bin:$HOME/.npm-global/bin:/usr/local/bin:$PATH
 SERVE = REMOTE_PATH + """
 echo ===
 while read -r _; do
-    claude agents --json --all </dev/null
+    timeout -k 2 10 claude agents --json --all </dev/null
     echo "--- $?"
     cat "$HOME"/""" + HOOK_FILES + """ 2>/dev/null
     echo ===
@@ -40,6 +41,7 @@ WAITING_FOR = {"permission prompt": "허락을 기다려요", "input needed": "�
                "sandbox request": "샌드박스 허락을 기다려요", "worker request": "작업자 요청을 기다려요",
                "dialog open": "창이 열려 있어요"}
 BEHIND = "뒤에서 명령 도는 중"
+UNREACHABLE = "컴퓨터에 닿지 않아요"
 
 
 @dataclass(frozen=True)
@@ -75,7 +77,7 @@ def ssh_problem(stderr):
         return "처음 보는 컴퓨터예요 (README의 SSH 준비)"
     if "Permission denied" in stderr:
         return "SSH 열쇠가 맞지 않아요 (README의 SSH 준비)"
-    return "컴퓨터에 닿지 않아요"
+    return UNREACHABLE
 
 
 def ask_here(machine):
@@ -103,6 +105,8 @@ class Link:
 
     def __init__(self, machine, host):
         self.machine, self.host, self.ssh, self.late = machine, host, None, False
+        self.why = ""       # ssh가 마지막으로 한 불평
+        self.errors = None  # 그것을 받는 임시 파일. 파이프로 받으면 아무도 안 읽는 동안 가득 차 멈춘다
 
     def ask(self):
         """세션 목록. 읽지 못하면 접속을 닫고 ProbeError."""
@@ -111,8 +115,9 @@ class Link:
         try:
             if self.ssh is None:
                 self.late = False
+                self.errors = tempfile.TemporaryFile()
                 self.ssh = subprocess.Popen(remote_command(self.host, SERVE), stdin=subprocess.PIPE,
-                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8",
+                                            stdout=subprocess.PIPE, stderr=self.errors, encoding="utf-8",
                                             errors="replace", creationflags=NO_WINDOW)
                 self._read()  # 로그인 인사말이 있으면 여기서 버려진다
             self.ssh.stdin.write("\n")
@@ -151,8 +156,9 @@ class Link:
 
     def hang_up(self):
         """창이 닫힐 때 화면 스레드가 부른다. 기다리지 않고 끊기만 한다."""
-        if self.ssh:
-            self.ssh.kill()
+        ssh = self.ssh  # 그 사이에 일꾼 스레드가 비울 수 있다
+        if ssh:
+            ssh.kill()
 
     def close(self):
         ssh, self.ssh = self.ssh, None
@@ -166,9 +172,10 @@ class Link:
             except subprocess.TimeoutExpired:
                 ssh.kill()
                 ssh.wait()
-            self.why = ssh.stderr.read()
             ssh.stdout.close()
-            ssh.stderr.close()
+            self.errors.seek(0)
+            self.why = self.errors.read().decode("utf-8", "replace")
+            self.errors.close()
 
 
 def parse(machine, text, code=0, turns=""):
@@ -212,7 +219,7 @@ class Tracker:
         self.turns = {}          # key -> 훅이 마지막으로 적은 (상태, 시각)
         self.done = set()        # 일이 끝난 것을 봤고, 사용자가 아직 누르지 않은 key
         self.notified = {}       # key -> 이미 알린 (상태, 까닭)
-        self.worked = Counter()  # key -> 일하기 시작한 것을 본 횟수. "보냈어요"를 정할 때 쓴다
+        self.worked = Counter()  # key -> 일하기 시작한 것을 본 횟수. 보낸 글로 일을 시작했는지 볼 때 쓴다
 
     def update(self, sessions):
         """새로 읽은 목록을 받는다. 지금 알려야 할 세션들을 돌려준다."""
@@ -257,9 +264,10 @@ class Tracker:
                 self.done.discard(s.key)
         if s.state == "waiting":
             return s
-        if s.state == "busy" and (turn in ("done-bg", "idle") or (turn == "done" and new)):
-            return replace(s, state="idle", detail="" if turn == "done" else BEHIND)
-        if s.state == "busy" or turn == "busy":
+        if s.state == "busy" and turn in ("done-bg", "idle"):
+            return replace(s, state="idle", detail=BEHIND)
+        # "done"인데 busy면 아직 모른다. 다른 Stop 훅이 Claude를 더 일하게 했을 수 있어 정말 쉴 때까지 기다린다.
+        if turn in ("busy", ""):
             self.done.discard(s.key)
         return s
 

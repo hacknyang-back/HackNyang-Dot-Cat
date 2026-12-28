@@ -17,7 +17,7 @@ import tempfile
 import time
 
 HOME_DIR = "~/.local/share/dot-cat"  # ~/.claude 밖에 둔다
-MARK = "dot-cat/hook.sh"             # 이 글자가 든 명령이 우리가 넣은 것이다
+MARK = ".local/share/dot-cat/hook.sh"  # 이 글자가 든 명령이 우리가 넣은 것이다
 
 HOOK = r'''#!/bin/sh
 # dot-cat 훅: 턴이 시작하고 끝난 것만 적는다. 적는 것은 상태, 시각, 세션 번호 셋뿐이다.
@@ -26,9 +26,14 @@ umask 077
 dir="$HOME/.local/share/dot-cat/state"
 input=$(cat)
 # 글 안에 같은 글자가 있어도 JSON에서는 \" 로 적히므로 걸리지 않는다.
-id=$(printf '%s' "$input" | sed -n 's/.*"session_id" *: *"\([0-9A-Za-z-]*\)".*/\1/p' | head -n 1)
+id=$(printf '%s' "$input" | grep -o '"session_id" *: *"[0-9A-Za-z-]*"' | head -n 1 | cut -d '"' -f 4)
 [ -n "$id" ] || exit 0
 state=$1
+if [ "$state" = tool ]; then   # 도구를 쓴다 = 일하는 중. 뒤 명령이 끝나 Claude가 스스로 다시 일할 때 안다
+    printf '%s' "$input" | grep -q '"agent_id"' && exit 0     # 하위 에이전트의 일은 세지 않는다
+    case "$(cat "$dir/$id.state" 2>/dev/null)" in busy*) exit 0 ;; esac
+    state=busy
+fi
 if [ "$state" = end ]; then
     rm -f "$dir/$id.state"
     exit 0
@@ -43,6 +48,7 @@ exit 0
 
 EVENTS = {  # 훅 이름: (적을 상태, 필요한 Claude Code 버전)
     "UserPromptSubmit": ("busy", (0,)),
+    "PreToolUse": ("tool", (0,)),
     "Stop": ("done", (0,)),
     "StopFailure": ("failed", (2, 1, 78)),
     "Interrupt": ("idle", (2, 1, 335)),
@@ -52,7 +58,7 @@ EVENTS = {  # 훅 이름: (적을 상태, 필요한 Claude Code 버전)
 
 def command(state):
     # 파일이 사라져도 Claude에 오류가 뜨지 않게 언제나 조용히 성공한다.
-    return f'sh "$HOME/.local/share/{MARK}" {state} 2>/dev/null || true'
+    return f'sh "$HOME/{MARK}" {state} 2>/dev/null || true'
 
 
 def without_ours(settings):
@@ -120,11 +126,23 @@ def claude_version():
         return (0,)  # 모르면 오래된 것으로 치고 기본 훅만 넣는다
 
 
+def clear(home):
+    """우리가 만든 파일만 지운다. 폴더에 다른 것이 있으면 폴더도 남는다."""
+    shutil.rmtree(os.path.join(home, "state"), ignore_errors=True)
+    try:
+        os.remove(os.path.join(home, "hook.sh"))
+        os.rmdir(home)
+    except OSError:
+        pass
+
+
 def apply(action, folder=None):
     """지금 이 컴퓨터에 넣거나 뺀다."""
     settings = os.path.join(folder, ".claude", "settings.json") if folder else "~/.claude/settings.json"
     home = os.path.expanduser(HOME_DIR)
     if action == "install":
+        if os.name == "nt" and not shutil.which("git"):  # Git Bash가 없으면 훅이 실패하고, 그러면 도구가 막힐 수 있다
+            sys.exit("Windows에서는 Git for Windows가 있어야 훅을 넣을 수 있어요.")
         os.makedirs(home, exist_ok=True)
         with open(os.path.join(home, "hook.sh"), "w", encoding="utf-8", newline="\n") as f:
             f.write(HOOK)
@@ -136,7 +154,7 @@ def apply(action, folder=None):
     else:
         changed, backup = change(settings, without_ours)
         if not folder:
-            shutil.rmtree(home, ignore_errors=True)
+            clear(home)
     print(f"{settings}: {'고쳤어요' if changed else '바꿀 것이 없어요'}")
     if backup:
         print("원래 설정:", backup)

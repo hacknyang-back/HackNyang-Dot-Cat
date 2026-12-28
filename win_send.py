@@ -55,7 +55,10 @@ def someone_else(pid):
     """claude보다 나중에 시작해 같은 콘솔을 쓰는 프로그램(편집기 따위)이 있는가?"""
     pids = (wintypes.DWORD * 256)()
     count = kernel.GetConsoleProcessList(pids, 256)
-    return not 0 < count <= 256 or any(born(p) > born(pid) for p in pids[:count] if p != os.getpid())
+    claude = born(pid)
+    if not 0 < count <= 256 or claude == float("inf"):
+        return True  # 알 수 없으면 있는 것으로 친다
+    return any(born(p) > claude for p in pids[:count] if p != os.getpid())
 
 
 def write(console, text):
