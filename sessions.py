@@ -1,30 +1,45 @@
 """Claude Code 세션의 상태를 읽는다.
 
-공식 명령 `claude agents --json --all`만 쓴다. VM에는 SSH로 같은 명령을 보낸다.
+공식 명령 `claude agents --json --all`을 쓴다. 노드에는 SSH 접속 하나를 열어 두고 같은 명령을 시킨다.
+노드에 dot-cat 훅이 있으면 (hooks.py) 턴이 끝난 때도 함께 읽어 더 정확하게 안다.
 대화 내용은 읽지 않는다. AI를 부르지 않으므로 토큰도 쓰지 않는다.
 """
+import glob
 import json
 import os
 import shlex
 import shutil
 import subprocess
+import threading
+from collections import Counter
 from dataclasses import dataclass, replace
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 TIMEOUT = 15  # 초. 이만큼 기다려도 답이 없으면 "모름"
+HOOK_FILES = ".local/share/dot-cat/state/*.state"  # 집 폴더 아래. 훅이 적는 곳
 
 # 비밀번호를 묻지 않고(BatchMode), 처음 보는 컴퓨터는 믿지 않는다(StrictHostKeyChecking).
 SSH = ["ssh", "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ConnectTimeout=5",
-       "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2"]
+       "-o", "ServerAliveInterval=4", "-o", "ServerAliveCountMax=2"]
 # SSH로 들어가면 로그인 설정을 읽지 않아 claude를 못 찾을 수 있다. 흔한 자리를 더해 준다.
 REMOTE_PATH = 'PATH="$HOME/.local/bin:$HOME/.npm-global/bin:/usr/local/bin:$PATH"; '
+# 한 줄 받을 때마다 상태 한 벌을 답한다. 이쪽 창이 사라지면 read가 끝나므로 노드에 아무것도 남지 않는다.
+SERVE = REMOTE_PATH + """
+echo ===
+while read -r _; do
+    claude agents --json --all </dev/null
+    echo "--- $?"
+    cat "$HOME"/""" + HOOK_FILES + """ 2>/dev/null
+    echo ===
+done"""
 
-ORDER = ["waiting", "done", "busy", "unknown", "lost", "stopped", "idle"]  # 앞에 올수록 먼저 보인다
+ORDER = ["waiting", "done", "stopped", "busy", "unknown", "lost", "idle"]  # 앞에 올수록 먼저 보인다
 LABEL = {"waiting": "답 기다려요!", "done": "다 했어요!", "busy": "일하는 중", "unknown": "모름",
          "lost": "연결 끊김", "stopped": "멈췄어요", "idle": "쉬는 중"}
 WAITING_FOR = {"permission prompt": "허락을 기다려요", "input needed": "질문에 답해 주세요",
                "sandbox request": "샌드박스 허락을 기다려요", "worker request": "작업자 요청을 기다려요",
                "dialog open": "창이 열려 있어요"}
+BEHIND = "뒤에서 명령 도는 중"
 
 
 @dataclass(frozen=True)
@@ -36,6 +51,7 @@ class Session:
     pid: int = 0       # 0이면 살아 있는 프로세스가 없다
     name: str = ""
     detail: str = ""   # 무엇을 기다리는지, 왜 모르는지
+    turn: tuple = ()   # 훅이 적은 (상태, 시각). 훅이 없으면 ()
 
 
 class ProbeError(Exception):
@@ -62,36 +78,116 @@ def ssh_problem(stderr):
     return "컴퓨터에 닿지 않아요"
 
 
-def probe(machine, host=None):
-    """컴퓨터 한 대의 세션 목록. 읽지 못하면 ProbeError."""
-    if host:
-        command = remote_command(host, REMOTE_PATH + "claude agents --json --all")
-    else:
-        command = [shutil.which("claude") or "claude", "agents", "--json", "--all"]
+def ask_here(machine):
+    """이 PC의 세션 목록. 읽지 못하면 ProbeError."""
     try:
-        done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8",
-                              errors="replace", timeout=TIMEOUT, creationflags=NO_WINDOW)
+        done = subprocess.run([shutil.which("claude") or "claude", "agents", "--json", "--all"],
+                              stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace",
+                              timeout=TIMEOUT, creationflags=NO_WINDOW)
     except subprocess.TimeoutExpired:
         raise ProbeError("unknown", "응답이 없어요")
     except OSError:
-        raise ProbeError("unknown", "ssh를 찾지 못했어요" if host else "claude를 찾지 못했어요")
-    if host and done.returncode == 255:  # 255는 ssh 자신이 실패했다는 뜻
-        raise ProbeError("lost", ssh_problem(done.stderr))
-    if done.returncode == 127:
         raise ProbeError("unknown", "claude를 찾지 못했어요")
-    if done.returncode != 0:
+    turns = []
+    for path in glob.glob(os.path.join(os.path.expanduser("~"), HOOK_FILES)):
+        try:
+            with open(path, encoding="utf-8") as f:
+                turns.append(f.read())
+        except OSError:
+            pass  # 막 지워지거나 바뀌는 중이면 다음에 읽는다
+    return parse(machine, done.stdout, done.returncode, "".join(turns))
+
+
+class Link:
+    """노드 하나와 열어 둔 SSH 접속. 끊기면 다음 ask가 다시 잇는다."""
+
+    def __init__(self, machine, host):
+        self.machine, self.host, self.ssh, self.late = machine, host, None, False
+
+    def ask(self):
+        """세션 목록. 읽지 못하면 접속을 닫고 ProbeError."""
+        alarm = threading.Timer(TIMEOUT, self._too_late)
+        alarm.start()
+        try:
+            if self.ssh is None:
+                self.late = False
+                self.ssh = subprocess.Popen(remote_command(self.host, SERVE), stdin=subprocess.PIPE,
+                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8",
+                                            errors="replace", creationflags=NO_WINDOW)
+                self._read()  # 로그인 인사말이 있으면 여기서 버려진다
+            self.ssh.stdin.write("\n")
+            self.ssh.stdin.flush()
+            answer, _, rest = self._read().rpartition("--- ")
+            code, _, turns = rest.partition("\n")
+            return parse(self.machine, answer, int(code), turns)
+        except OSError:
+            raise self._failure() if self.ssh else ProbeError("unknown", "ssh를 찾지 못했어요")
+        except ValueError:  # 숫자가 와야 할 곳에 다른 것이 왔거나, 닫힌 접속이다
+            self.close()
+            raise ProbeError("unknown", "알 수 없는 답이 왔어요")
+        finally:
+            alarm.cancel()
+
+    def _read(self):
+        lines = []
+        for line in self.ssh.stdout:
+            if line == "===\n":
+                return "".join(lines)
+            lines.append(line)
+        raise self._failure()  # 답이 끝나기 전에 접속이 닫혔다
+
+    def _failure(self):
+        ssh = self.ssh
+        self.close()
+        if self.late:
+            return ProbeError("unknown", "응답이 없어요")
+        if ssh.returncode == 255:  # 255는 ssh 자신이 실패했다는 뜻
+            return ProbeError("lost", ssh_problem(self.why))
+        return ProbeError("unknown", "노드의 셸이 끝났어요")
+
+    def _too_late(self):
+        self.late = True
+        self.hang_up()
+
+    def hang_up(self):
+        """창이 닫힐 때 화면 스레드가 부른다. 기다리지 않고 끊기만 한다."""
+        if self.ssh:
+            self.ssh.kill()
+
+    def close(self):
+        ssh, self.ssh = self.ssh, None
+        if ssh:
+            try:
+                ssh.stdin.close()  # 노드의 read가 끝난다
+            except OSError:
+                pass
+            try:
+                ssh.wait(2)
+            except subprocess.TimeoutExpired:
+                ssh.kill()
+                ssh.wait()
+            self.why = ssh.stderr.read()
+            ssh.stdout.close()
+            ssh.stderr.close()
+
+
+def parse(machine, text, code=0, turns=""):
+    if code == 127:
+        raise ProbeError("unknown", "claude를 찾지 못했어요")
+    if code != 0:
         raise ProbeError("unknown", "claude agents 명령이 실패했어요")
-    return parse(machine, done.stdout)
-
-
-def parse(machine, text):
+    ended = {}
+    for line in turns.splitlines():  # "상태 시각 세션번호"
+        words = line.split()
+        if len(words) == 3:
+            ended[words[2]] = (words[0], words[1])
     try:
-        return [_session(machine, entry) for entry in json.loads(text)]
+        return [_session(machine, entry, ended.get(entry.get("sessionId"), ())) for entry in json.loads(text)]
     except (ValueError, TypeError, AttributeError):
         raise ProbeError("unknown", "알 수 없는 답이 왔어요")
 
 
-def _session(machine, entry):
+def _session(machine, entry, turn):
     background = {"working": "busy", "blocked": "waiting", "done": "idle", "failed": "stopped", "stopped": "stopped"}
     status, state = entry.get("status"), entry.get("state")
     if status == "waiting" or state == "blocked":
@@ -103,8 +199,8 @@ def _session(machine, entry):
     why = entry.get("waitingFor") or ""
     pid = entry.get("pid") or 0
     return Session(machine=machine, state=now, cwd=entry.get("cwd") or "", pid=pid, name=entry.get("name") or "",
-                   key=entry.get("id") or f"{pid}:{entry.get('sessionId')}",
-                   detail=WAITING_FOR.get(why, why) if now == "waiting" else "")
+                   key=entry.get("id") or f"{pid}:{entry.get('startedAt')}",  # /clear를 해도 바뀌지 않는다
+                   detail=WAITING_FOR.get(why, why) if now == "waiting" else "", turn=turn)
 
 
 class Tracker:
@@ -112,9 +208,11 @@ class Tracker:
 
     def __init__(self, machine):
         self.machine = machine
-        self.cats = {}       # key -> 화면에 보일 Session
-        self.done = set()    # 일하다가 쉬는 것을 봤고, 사용자가 아직 누르지 않은 key
-        self.notified = {}   # key -> 이미 알린 (상태, 까닭)
+        self.cats = {}           # key -> 화면에 보일 Session
+        self.turns = {}          # key -> 훅이 마지막으로 적은 (상태, 시각)
+        self.done = set()        # 일이 끝난 것을 봤고, 사용자가 아직 누르지 않은 key
+        self.notified = {}       # key -> 이미 알린 (상태, 까닭)
+        self.worked = Counter()  # key -> 일하기 시작한 것을 본 횟수. "보냈어요"를 정할 때 쓴다
 
     def update(self, sessions):
         """새로 읽은 목록을 받는다. 지금 알려야 할 세션들을 돌려준다."""
@@ -123,27 +221,56 @@ class Tracker:
             old = before.get(s.key)
             if s.pid == 0 and s.state in ("idle", "stopped") and (old is None or old.state == "idle"):
                 continue  # 예전에 끝난 백그라운드 세션은 보여 주지 않는다
-            # 바로 앞에서 일하는 것을 봤고 지금 쉬는 것을 봤다. 이때만 "다 했어요".
-            # 일하다가 연결이 끊겼으면 old.state가 lost/unknown이라 여기 걸리지 않는다.
-            if s.state != "idle":
-                self.done.discard(s.key)
-            elif old and old.state == "busy":
-                self.done.add(s.key)
-            if s.key in self.done:
-                s = replace(s, state="done")
+            s = self._with_hook(s, old) if s.turn or s.key in self.turns else self._without_hook(s, old)
+            if s.state == "idle" and s.key in self.done:
+                failed = s.turn[:1] == ("failed",)
+                s = replace(s, state="stopped", detail="오류로 끝났어요") if failed else replace(s, state="done")
             self.cats[s.key] = s
         self.cats.pop("", None)  # 읽기 실패를 알리던 고양이
         self.done &= self.cats.keys()
-        self.notified = {k: v for k, v in self.notified.items() if k in self.cats}
+        for memory in self.turns, self.notified, self.worked:
+            for key in memory.keys() - self.cats.keys():
+                del memory[key]
         return [s for s in self.cats.values() if self._is_news(s)]
 
+    def _without_hook(self, s, old):
+        # 바로 앞에서 일하는 것을 봤고 지금 쉬는 것을 봤다. 이때만 "다 했어요".
+        # 일하다가 연결이 끊겼으면 old.state가 lost/unknown이라 여기 걸리지 않는다.
+        if s.state == "busy" and not (old and old.state == "busy"):
+            self.worked[s.key] += 1
+        if s.state != "idle":
+            self.done.discard(s.key)
+        elif old and old.state == "busy":
+            self.done.add(s.key)
+        return s
+
+    def _with_hook(self, s, old):
+        """훅은 턴이 끝난 때를 정확히 안다. 허락 기다림은 여전히 공식 상태가 정한다."""
+        new = bool(s.turn) and s.turn != self.turns.get(s.key)
+        self.turns[s.key] = s.turn
+        turn = s.turn[0] if s.turn else ""
+        if new and old:  # 처음 본 세션의 옛 기록은 소식이 아니다
+            self.worked[s.key] += 1
+            if turn in ("done", "done-bg", "failed"):
+                self.done.add(s.key)
+            else:
+                self.done.discard(s.key)
+        if s.state == "waiting":
+            return s
+        if s.state == "busy" and (turn in ("done-bg", "idle") or (turn == "done" and new)):
+            return replace(s, state="idle", detail="" if turn == "done" else BEHIND)
+        if s.state == "busy" or turn == "busy":
+            self.done.discard(s.key)
+        return s
+
     def _is_news(self, s):
-        if s.state not in ("waiting", "done"):
+        if s.state not in ("waiting", "done", "stopped"):
             self.notified.pop(s.key, None)
             return False
-        if self.notified.get(s.key) == (s.state, s.detail):
+        reason = s.state, s.detail if s.state == "waiting" else s.turn
+        if self.notified.get(s.key) == reason:
             return False
-        self.notified[s.key] = s.state, s.detail
+        self.notified[s.key] = reason
         return True
 
     def fail(self, error):

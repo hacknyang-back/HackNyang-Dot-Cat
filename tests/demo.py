@@ -20,7 +20,7 @@ def load_app():
 
 
 if __name__ == "__main__":
-    kinds = sys.argv[1:] or ["ok", "down", "nokey", "hang"]
+    kinds = sys.argv[1:] or ["ok", "hook", "slow", "cut", "down"]
     dotcat = load_app()
     dotcat.ctypes.WinDLL("shcore").SetProcessDpiAwareness(1)
     dotcat.App({"vms": [{"name": f"vm-{k}", "ssh": f"{k}@vm"} for k in kinds]}).root.mainloop()

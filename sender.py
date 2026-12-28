@@ -13,21 +13,31 @@ SCRIPT = sessions.REMOTE_PATH + r'''
 pid=$1
 no() { echo "NO $1"; exit 0; }
 
-# 1. 지금도 쉬고 있는가? 허락을 묻는 화면이면 붙인 글이 "허락"으로 눌릴 수 있다.
-idle() {
-    claude agents --json </dev/null | awk -v pid="$pid" '
-        /^  [{]/ { mine = idle = 0 }
+# 1. 지금 글을 받을 수 있는가? 허락을 묻는 화면이면 붙인 글이 "허락"으로 눌릴 수 있다.
+ready() {
+    set -- $(claude agents --json </dev/null | awk -v pid="$pid" '
+        /^  [{]/ { mine = status = session = "" }
         $0 ~ "^    \"pid\": " pid ",?$" { mine = 1 }
-        /^    "status": "idle",?$/ { idle = 1 }
-        /^  [}]/ { if (mine && idle) found = 1 }
-        END { exit !found }'
+        /^    "status": "[a-z]+",?$/ { split($0, part, "\""); status = part[4] }
+        /^    "sessionId": "[0-9A-Za-z-]+",?$/ { split($0, part, "\""); session = part[4] }
+        /^  [}]/ { if (mine) print status, session }')
+    [ "$1" = idle ] && return 0
+    # busy라도 훅이 "답은 끝났고 뒤에서 명령만 돈다"고 적었으면 받을 수 있다.
+    [ "$1" = busy ] && [ -n "$2" ] && case "$(cat "$HOME/.local/share/dot-cat/state/$2.state" 2>/dev/null)" in
+        done-bg*|idle*) return 0 ;;
+    esac
+    return 1
 }
-idle || no not-idle
+ready || no not-idle
 
 # 2. claude가 터미널 맨 앞에 있는가? (Ctrl+Z로 멈춰 있으면 글이 셸로 들어간다)
 set -- $(ps -o tty= -o stat= -p "$pid" </dev/null)
 tty=$1
 case "$2" in *+*) ;; *) no not-foreground ;; esac
+# Ctrl+G로 연 편집기처럼 키보드를 함께 잡은 다른 프로그램이 있으면 글이 그리로 간다.
+ps -t "$tty" -o pid= -o stat= </dev/null | while read -r other stat; do
+    case "$stat" in *+*) [ "$other" = "$pid" ] || readlink "/proc/$other/fd/0" ;; esac
+done | grep -qx "/dev/$tty" && no editor
 
 # 3. 그 터미널이 정말 tmux의 칸인가?
 socket=$(tr '\0' '\n' <"/proc/$pid/environ" | sed -n 's/^TMUX=\([^,]*\),.*/\1/p')
@@ -45,14 +55,15 @@ tmux -S "$socket" load-buffer -b "dot-cat-$$" - || no paste-failed
 tmux -S "$socket" paste-buffer -S -p -d -b "dot-cat-$$" -t "$pane" </dev/null 2>/dev/null ||
     tmux -S "$socket" paste-buffer -p -d -b "dot-cat-$$" -t "$pane" </dev/null || no paste-failed
 sleep 0.5
-idle || no enter-failed           # 그 사이에 허락 창이 떴으면 Enter를 누르지 않는다
+ready || no enter-failed          # 그 사이에 허락 창이 떴으면 Enter를 누르지 않는다
 tmux -S "$socket" send-keys -t "$pane" Enter </dev/null || no enter-failed
 echo OK
 '''
 
 WHY_NOT = {
-    "not-idle": "지금은 쉬고 있지 않아서 보내지 않았어요. 원래 창에서 답하세요.",
+    "not-idle": "지금은 글을 받을 수 없어서 보내지 않았어요. 원래 창에서 답하세요.",
     "not-foreground": "claude가 터미널 맨 앞에 있지 않아서 보내지 않았어요.",
+    "editor": "편집기 같은 다른 프로그램이 열려 있어서 보내지 않았어요. 원래 창에서 닫고 다시 보내세요.",
     "no-tmux": "tmux 밖의 세션이라 글을 넣을 수 없어요.",
     "scrolling": "그 tmux 칸이 스크롤 중이라 보내지 않았어요. q를 눌러 나온 뒤 다시 보내세요.",
     "synchronized": "tmux의 칸 동기화(synchronize-panes)가 켜져 있어서 보내지 않았어요.",

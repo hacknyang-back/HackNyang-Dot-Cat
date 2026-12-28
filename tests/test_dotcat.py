@@ -2,10 +2,12 @@
 import json
 import os
 import sys
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
+import hooks  # noqa: E402
 import sender  # noqa: E402
 import sessions  # noqa: E402
 import sprites  # noqa: E402
@@ -14,8 +16,8 @@ from sessions import ProbeError, Session, Tracker  # noqa: E402
 sessions.SSH = [sys.executable, os.path.join(HERE, "fake_ssh.py")]
 
 
-def cat(state, key="1", cwd="/w/api", pid=1):
-    return Session("vm", key, state, cwd, pid)
+def cat(state, key="1", cwd="/w/api", pid=1, turn=()):
+    return Session("vm", key, state, cwd, pid, turn=turn)
 
 
 class TrackerTest(unittest.TestCase):
@@ -81,6 +83,84 @@ class TrackerTest(unittest.TestCase):
         self.assertEqual(self.see("idle", pid=0), ("done", 1))
 
 
+class HookTest(unittest.TestCase):
+    """훅이 있는 세션. turn은 훅이 적은 (상태, 시각)."""
+
+    def setUp(self):
+        self.tracker = Tracker("vm")
+
+    def see(self, state, *turn):
+        news = self.tracker.update([cat(state, turn=turn)])
+        c = self.tracker.cats["1"]
+        return c.state, c.detail, len(news)
+
+    def test_done_while_server_runs_behind(self):
+        self.assertEqual(self.see("busy", "busy", "10"), ("busy", "", 0))
+        self.assertEqual(self.see("busy", "done-bg", "20"), ("done", sessions.BEHIND, 1))
+        self.assertEqual(self.see("busy", "done-bg", "20"), ("done", sessions.BEHIND, 0))
+        self.assertEqual(self.see("idle", "done-bg", "20"), ("done", "", 0))   # 뒤 명령만 끝났다
+        self.assertEqual(self.see("idle", "done", "30"), ("done", "", 1))      # Claude가 한 번 더 답했다
+
+    def test_old_record_is_not_news(self):
+        self.assertEqual(self.see("idle", "done-bg", "10"), ("idle", "", 0))
+        self.assertEqual(self.see("busy", "done-bg", "10"), ("idle", sessions.BEHIND, 0))
+
+    def test_short_turn_between_polls_is_seen(self):
+        self.see("idle", "done", "10")
+        self.assertEqual(self.see("idle", "done", "12"), ("done", "", 1))
+        self.assertEqual(self.tracker.worked["1"], 1)
+
+    def test_escape_is_not_done(self):
+        self.see("busy", "busy", "10")
+        self.assertEqual(self.see("idle", "idle", "11"), ("idle", "", 0))
+        self.see("busy", "busy", "12")
+        self.assertEqual(self.see("idle", "busy", "12"), ("idle", "", 0))      # Interrupt 훅이 없는 옛 버전
+
+    def test_waiting_wins(self):
+        self.see("busy", "done-bg", "10")
+        self.assertEqual(self.see("waiting", "busy", "20")[0], "waiting")
+
+    def test_finished_during_disconnect_is_told_after(self):
+        self.see("busy", "busy", "10")
+        self.tracker.fail(ProbeError("lost", ""))
+        self.assertEqual(self.see("idle", "done", "20"), ("done", "", 1))
+
+    def test_api_error(self):
+        self.see("busy", "busy", "10")
+        self.assertEqual(self.see("idle", "failed", "11"), ("stopped", "오류로 끝났어요", 1))
+        self.tracker.seen("1")
+        self.assertEqual(self.see("idle", "failed", "11"), ("idle", "", 0))
+
+    def test_clear_does_not_make_done(self):
+        self.see("busy", "done-bg", "10")
+        self.tracker.seen("1")
+        self.assertEqual(self.see("busy"), ("busy", "", 0))                    # /clear: 기록이 사라졌다
+        self.assertEqual(self.see("idle"), ("idle", "", 0))
+
+
+class HookInstallTest(unittest.TestCase):
+    MINE = {"model": "opus", "hooks": {
+        "Stop": [{"hooks": [{"type": "command", "command": "my-stop"}]}],
+        "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "x"}]}]}}
+
+    def test_merge_and_remove(self):
+        for mine in {}, {"model": "opus"}, self.MINE:
+            added = hooks.with_ours(mine, (2, 1, 358))
+            self.assertIn("Interrupt", added["hooks"])
+            self.assertEqual(added, hooks.with_ours(added, (2, 1, 358)))       # 두 번 넣어도 하나
+            self.assertEqual(hooks.without_ours(added), mine)
+        self.assertEqual(hooks.with_ours(self.MINE, (2, 1, 358))["hooks"]["Stop"][0], self.MINE["hooks"]["Stop"][0])
+
+    def test_shared_group_keeps_the_other_hook(self):
+        added = hooks.with_ours({}, (0,))
+        added["hooks"]["Stop"][0]["hooks"].append({"type": "command", "command": "my-stop"})
+        self.assertEqual(hooks.without_ours(added), {"hooks": {"Stop": [
+            {"hooks": [{"type": "command", "command": "my-stop"}]}]}})
+
+    def test_old_version_gets_no_unknown_hook(self):
+        self.assertNotIn("Interrupt", hooks.with_ours({}, (2, 1, 300))["hooks"])
+
+
 class ParseTest(unittest.TestCase):
     def state(self, **entry):
         return sessions.parse("vm", json.dumps([dict(pid=1, cwd="/a", **entry)]))[0].state
@@ -116,21 +196,55 @@ class NamesTest(unittest.TestCase):
         self.assertEqual([c.state for c in sessions.in_order(cats)], ["waiting", "done", "busy", "lost", "idle"])
 
 
-class FakeSshTest(unittest.TestCase):
-    def test_answers(self):
-        self.assertEqual([s.state for s in sessions.probe("vm", "ok@vm")], ["waiting", "busy", "idle", "unknown"])
+class LinkTest(unittest.TestCase):
+    """가짜 ssh로 접속 하나를 열어 두고 묻는다."""
+
+    def link(self, kind):
+        link = sessions.Link("vm", f"{kind}@vm")
+        self.addCleanup(link.close)
+        return link
+
+    def quick(self):
+        self.addCleanup(setattr, sessions, "TIMEOUT", sessions.TIMEOUT)
+        sessions.TIMEOUT = 2
+
+    def test_one_link_answers_many_times(self):
+        link = self.link("ok")
+        for _ in range(3):
+            self.assertEqual([s.state for s in link.ask()], ["waiting", "busy", "idle", "unknown"])
+            pid = link.ssh.pid
+        link.ask()
+        self.assertEqual(link.ssh.pid, pid)
+
+    def test_reconnects_after_cut(self):
+        link = self.link("cut")
+        link.ask()
+        link.ask()
+        with self.assertRaises(ProbeError) as caught:
+            link.ask()
+        self.assertEqual(caught.exception.state, "lost")
+        self.assertEqual(len(link.ask()), 1)
+
+    def test_hook_record_is_read(self):
+        self.assertEqual(self.link("hook").ask()[0].turn, ("busy", "1700000000"))
 
     def test_failures(self):
-        self.addCleanup(setattr, sessions, "TIMEOUT", sessions.TIMEOUT)
-        sessions.TIMEOUT = 2
+        self.quick()
         for kind, state in dict(down="lost", nokey="lost", hang="unknown", noclaude="unknown", garbage="unknown").items():
             with self.subTest(kind), self.assertRaises(ProbeError) as caught:
-                sessions.probe("vm", f"{kind}@vm")
+                self.link(kind).ask()
             self.assertEqual(caught.exception.state, state)
 
+    def test_closing_leaves_nothing(self):
+        link = self.link("ok")
+        link.ask()
+        ssh, start = link.ssh, time.time()
+        link.close()
+        self.assertIsNotNone(ssh.returncode)
+        self.assertLess(time.time() - start, 1.5)  # 죽일 필요 없이 스스로 끝났다
+
     def test_send_never_claims_success(self):
-        self.addCleanup(setattr, sessions, "TIMEOUT", sessions.TIMEOUT)
-        sessions.TIMEOUT = 2
+        self.quick()
         for kind in "down", "nokey", "hang", "garbage", "noclaude":
             with self.subTest(kind):
                 self.assertFalse(sender.send(f"{kind}@vm", 1, "안녕")[0])
