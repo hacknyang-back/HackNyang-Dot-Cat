@@ -62,8 +62,8 @@ async def serve(process):
         if kind == "noanswer":
             await asyncio.sleep(60)
         if ".claude/projects" in command:
-            out.write(f"{time.time()}\n\n" + record("user", "물음") + "\n" +
-                      record("assistant", SAMPLE, id="m1", stop_reason="end_turn") + "\n")
+            out.write(f"=== dot-cat\n{time.time()}\n\n" + record("user", "물음") + "\n" +
+                      record("assistant", SAMPLE, id="m1", stop_reason="end_turn") + "\n=== end\n")
         else:
             await process.stdin.read()
             out.write("OK\n")

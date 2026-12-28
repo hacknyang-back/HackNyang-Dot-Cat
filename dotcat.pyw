@@ -33,9 +33,9 @@ class Watcher(threading.Thread):
     컴퓨터마다 스레드가 따로라서 한 대가 느리거나 꺼져도 나머지는 기다리지 않는다.
     """
 
-    def __init__(self, name, address, every, results):
+    def __init__(self, name, address, every, results, nudge):
         super().__init__(daemon=True)
-        self.machine, self.address, self.every, self.results = name, address, every, results
+        self.machine, self.address, self.every, self.results, self.nudge = name, address, every, results, nudge
         self.node = None                     # SSH 접속. 이 PC면 None
         self.wake = threading.Event()
         self.due = time.monotonic() + 60     # 이때까지 소식이 없으면 보이는 상태를 믿을 수 없다
@@ -59,6 +59,7 @@ class Watcher(threading.Thread):
                     error = sessions.ProbeError("unknown", f"냥이 안에서 오류가 났어요 ({type(error).__name__})")
                 self.results.put((self.machine, None, error))
                 failures += 1
+            self.nudge()
             # 한 번 끊긴 것은 곧 다시 잇고, 계속 안 되는 컴퓨터는 자꾸 두드리지 않는다.
             pause = REST if failures > 1 else self.every
             self.due = time.monotonic() + pause + sessions.TIMEOUT + 5
@@ -122,6 +123,7 @@ class App:
         else:
             self.root.geometry(f"+{self.root.winfo_screenwidth() - self.root.winfo_width() - self.px(24)}+99999")
         self.fit()
+        self.handle = wintypes.HWND(int(self.root.wm_frame(), 16))
         self.toaster = Toaster(int(self.root.wm_frame(), 16))
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
         self.add_machine(local.get("name", "내 PC"), None, local.get("every", EVERY))
@@ -131,8 +133,16 @@ class App:
 
     def add_machine(self, name, address, every=EVERY):
         self.trackers[name] = sessions.Tracker(name)
-        self.watchers[name] = Watcher(name, address, every, self.results)
+        self.watchers[name] = Watcher(name, address, every, self.results, self.nudge)
         self.watchers[name].start()
+
+    def nudge(self):
+        """창을 깨운다. 다른 스레드에서 불러도 된다.
+
+        다른 프로그램이 이 창을 찍으면(PrintWindow) Tk의 타이머가 사라져 tick이 멈추고, 옛 상태가 그대로 남는다.
+        메시지가 하나라도 오면 다시 돈다. 그래서 상태를 읽을 때마다 아무 뜻 없는 메시지(WM_NULL)를 보낸다.
+        """
+        ctypes.windll.user32.PostMessageW(self.handle, 0, 0, 0)
 
     def px(self, n):
         return round(n * self.unit)
@@ -269,7 +279,10 @@ class App:
         node = self.watchers[s.machine].node
 
         def work():  # 일꾼 스레드. tkinter는 화면 스레드에서만 만져야 하므로 결과는 큐로 넘긴다
-            why = sender.send(node, s.pid, words)
+            try:
+                why = sender.send(node, s.pid, words)
+            except Exception:  # 여기서 스레드가 죽으면 "넣는 중…"에 영영 멈춘다
+                why = "no-answer"
             self.calls.put(lambda: self.delivered(id, why, words, before))
         threading.Thread(target=work, daemon=True).start()
 
@@ -289,12 +302,14 @@ class App:
             if self.trackers[id[0]].worked[id[1]] > before:
                 del self.sending[id]
                 self.say(id, GOOD, "들어갔어요!", "", 6)
-                self.drafts.pop(id, None)
+                if self.drafts.get(id) == words:  # 보내는 동안 새로 쓰고 창을 닫았으면 그 글은 남긴다
+                    del self.drafts[id]
                 if id in self.windows:
                     self.windows[id].sent(words)
                     self.windows[id].note.config(text="들어갔어요. 일하기 시작했어요.")
             elif now > until:
-                self.give_up(id, "no-start", words)
+                s = self.trackers[id[0]].cats.get(id[1])
+                self.give_up(id, "no-answer" if s is None or s.state in ("lost", "unknown") else "no-start", words)
             else:
                 self.watchers[id[0]].wake.set()  # 확인하는 동안만 자주 읽는다
 
@@ -306,7 +321,8 @@ class App:
         if id in self.windows:
             self.windows[id].note.config(text=f"못 넣었어요 — {short}. {how}")
         else:
-            self.drafts[id] = words
+            newer = self.drafts.get(id, "")
+            self.drafts[id] = words if newer in ("", words) else f"{words}\n\n{newer}"
             self.toaster.show(f"{id[0]} · 못 넣었어요", f"{short}. {how}")
 
     def say(self, id, color, big, small, seconds):

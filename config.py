@@ -49,8 +49,8 @@ def check(config):
         names.append(vm["name"])
     for one in [local, *vms]:
         every = one.get("every", 1)
-        if type(every) not in (int, float) or not 1 <= every <= 3600:
-            raise ConfigError(f"\"every\"는 1에서 3600 사이의 숫자(초)여야 해요: {every}")
+        if type(every) not in (int, float) or not 1 <= every <= 45:  # 60초 동안 묻지 않으면 노드의 셸이 끝난다
+            raise ConfigError(f"\"every\"는 1에서 45 사이의 숫자(초)여야 해요: {every}")
     for name in names:
         if not isinstance(name, str) or not name.strip():
             raise ConfigError("이름이 빈 노드가 있어요.")

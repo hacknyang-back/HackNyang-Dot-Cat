@@ -22,6 +22,7 @@ class CatWindow:
         self.app, self.id, self.node = app, (s.machine, s.key), app.watchers[s.machine].node
         self.answers, self.shown, self.tries = [], 0, 0  # 읽은 답들, 지금 보이는 번호, 다시 읽은 횟수
         self.reading = self.stale = False                # 읽는 중인가, 읽은 뒤에 세션이 더 일했는가
+        self.talk, self.missed = "", False               # 읽은 대화의 번호, 못 본 사이에 새 답이 있었을 수 있는지
         self.worked, self.old = 0, ""                    # 읽을 때의 "일한 횟수", 보이는 답이 새것이 아니면 그 까닭
         self.root = tk.Toplevel(app.root, bg=PAPER, padx=8, pady=6)
         self.root.title(f"{s.machine} · {app.names.get(self.id, '')}")
@@ -114,8 +115,11 @@ class CatWindow:
             self.note.config(text="")
         if s is None or s.state != "waiting":
             self.ask("")  # 물음이 끝났다. 남겨 두면 다음 물음과 헷갈린다
-        if s and not self.reading and (s.state in ("busy", "waiting") or self.count() != self.worked):
-            self.stale = True  # 읽은 뒤에 더 일했다. 보이는 답은 이제 앞의 답이다
+        if s and not self.reading:
+            if s.state in ("busy", "waiting") or self.count() != self.worked:
+                self.stale = True   # 읽은 뒤에 더 일했다. 보이는 답은 이제 앞의 답이다
+            elif s.state in ("lost", "unknown") or s.talk != self.talk:
+                self.missed = True  # 안 보이는 동안 일했는지 알 수 없다. 다시 보여도 다시 읽기 전에는 믿지 않는다
             self.head()
 
     @staticmethod
@@ -135,6 +139,7 @@ class CatWindow:
             return
         self.tries = self.tries + 1 if again else 0
         self.reading, self.worked, self.stale = True, self.count(), False
+        self.talk, self.missed = s.talk, False
         self.load_button.config(state="disabled")
         self.when.config(text="읽는 중…", bg=PAPER)
         threading.Thread(target=self.fetch, args=(s,), daemon=True).start()
@@ -147,6 +152,8 @@ class CatWindow:
             found, problem = None, str(error)
         except (sessions.ProbeError, TimeoutError, OSError):
             found, problem = None, "그 컴퓨터에 닿지 않아요"
+        except Exception as error:  # 여기서 스레드가 죽으면 창이 "읽는 중…"에 영영 멈춘다
+            found, problem = None, f"모르는 오류가 났어요 ({type(error).__name__})"
         self.app.calls.put(lambda: self.loaded(found, problem))
 
     def loaded(self, found, problem):
@@ -168,6 +175,8 @@ class CatWindow:
             resting = s and s.state in ("idle", "done", "stopped")
             if not self.answers:
                 self.old = "아직 끝난 답이 없어요"
+            elif s and s.state == "waiting" and found.unanswered:
+                self.old = "아래는 앞의 답이에요. 지금 일의 답은 아직 없어요"
             elif resting and found.unanswered:
                 self.old = "마지막에 넣은 글에는 답이 없어요 (멈췄거나 아직 안 적혔어요). 아래는 앞의 답이에요"
             elif resting and self.answers[-1][1] < began:
@@ -175,9 +184,9 @@ class CatWindow:
             self.shown = len(self.answers) - 1
             self.show_page()
             waiting = s and s.state == "waiting"
-            self.ask(f"묻고 있어요 — {found.question or '무엇인지는 읽지 못했어요.'}\n"
+            self.ask(f"묻고 있어요 ({time.strftime('%H:%M:%S')}에 읽음) — {found.question or '무엇인지는 읽지 못했어요.'}\n"
                      "답은 [진짜 창 열기]로 가서 하세요." if waiting else "")
-        if self.old and s and s.state == "done" and self.tries < RETRIES:
+        if self.old and s and (self.tries or s.state == "done") and self.tries < RETRIES:
             self.root.after(1000, lambda: self.load(again=True))
         self.stale = bool(s) and self.count() != self.worked
         self.head()
@@ -195,6 +204,8 @@ class CatWindow:
             warn = "묻는 것이 생겼어요. [다시 읽기]를 누르세요" if waiting else "새 답이 나왔어요. [다시 읽기]를 누르세요"
         elif busy:
             warn = "지금 일하는 중이에요." + (" 아래는 앞의 답이에요" if self.answers else "")
+        elif self.missed and not warn:
+            warn = "그 사이에 새 답이 있었을 수 있어요. [다시 읽기]를 누르세요"
         lines = [warn] if warn else []
         if self.answers:
             when = self.answers[self.shown][1]
@@ -372,7 +383,7 @@ class AnswerView:
             self.text.insert("end", "\n", ("fixed", "code"))
 
     def add_table(self, lines):
-        rows = [re.findall(r"(?:\\.|[^|\\])*\|?", line)[:-1] for line in lines]  # 칸마다 "내용|"
+        rows = [re.findall(r"(?:\\.|[^|\\]|\\$)*\|?", line)[:-1] for line in lines]  # 칸마다 "내용|"
         sizes = [[self.font.measure(cell) for cell in row] for row in rows]
         widest = [max(row[i] for row in sizes if i < len(row)) for i in range(max(map(len, sizes)))]
         for row, size in zip(rows, sizes):

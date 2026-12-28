@@ -4,11 +4,13 @@ import os
 import sys
 import tempfile
 import time
+import tkinter as tk
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.dirname(HERE), HERE]
 import answers  # noqa: E402
+import catwindow  # noqa: E402
 import config  # noqa: E402
 import fake_node  # noqa: E402
 import hooks  # noqa: E402
@@ -154,6 +156,18 @@ class HookTest(unittest.TestCase):
         self.tracker.seen("1")
         self.assertEqual(self.see("busy"), ("busy", "", 0))                    # /clear: 기록이 사라졌다
         self.assertEqual(self.see("idle"), ("idle", "", 0))
+
+
+    def test_other_talk_in_same_window_is_not_done(self):
+        """/resume로 옮겨 간 세션의 옛 기록을 방금 끝난 일로 보면 안 된다."""
+        def see(state, talk, *turn):
+            news = self.tracker.update([Session("vm", "1", state, "/w", 1, turn=turn, talk=talk)])
+            return self.tracker.cats["1"].state, len(news), self.tracker.worked["1"]
+        see("idle", "a", "done", "20")
+        self.assertEqual(see("idle", "b", "done", "10"), ("idle", 0, 0))
+        self.assertEqual(see("idle", "b", "done", "30"), ("done", 1, 1))       # 옮긴 뒤에 끝난 일은 알린다
+        see("busy", "c")
+        self.assertEqual(see("idle", "d")[:2], ("idle", 0))
 
 
 class HookInstallTest(unittest.TestCase):
@@ -320,6 +334,37 @@ class AnswerTest(unittest.TestCase):
         found = answers.parse([self.text("앞"), self.line("user", {"type": "text", "text": "새 물음"})])
         self.assertTrue(found.unanswered)
 
+    def test_answer_before_unfinished_work_is_old(self):
+        """훅이 시킨 일은 user 줄이 isMeta라서 건너뛴다. 그래도 그 뒤에 더 일했으면 앞의 답이다."""
+        asks = {"type": "tool_use", "id": "t1", "name": "Bash", "input": {}}
+        found = answers.parse([self.text("앞"), self.line("user", {"type": "text", "text": "훅"}, isMeta=True),
+                               self.line("assistant", asks, id="m2", stop="tool_use")], {"t1"})
+        self.assertTrue(found.unanswered)
+
+    def test_cut_off_reading_is_not_shown(self):
+        """접속이 도중에 끊겨 앞부분만 왔는데 그것을 마지막 답이라고 하면 안 된다."""
+        class Cut:
+            said = f"어서 오세요\n=== dot-cat\n1700000000.5\n\n{self.text('답')}\n"
+
+            def run(self, *_):
+                return self.said
+        with self.assertRaises(answers.Unreadable):
+            answers.read("s1", Cut())
+        Cut.said += "=== end\n"
+        self.assertEqual(answers.read("s1", Cut()).answers[0][0], "답")
+
+    def test_shown_text_equals_source(self):
+        """화면의 글을 골라 복사해도 원문과 같아야 한다. 맞추려고 넣은 빈칸은 글자가 아니다."""
+        root = tk.Tk()
+        self.addCleanup(root.destroy)
+        root.withdraw()
+        view = catwindow.AnswerView(tk.Frame(root), None, 1)
+        for source in (fake_node.SAMPLE, "", "\n\n끝\n", "| a | b |\n| - | - |\n| x | C:\\\n| 한글 \\| 🐱 | 👩‍💻 |",
+                       "```\n닫히지 않은 블록\t탭", "~~~\n┌─┐\n│냥│\n~~~\n1. 가\n   ```sh\n   ls\n   ```"):
+            with self.subTest(source[:20]):
+                view.fill(source)
+                self.assertEqual(view.text.get("1.0", "end-1c"), source)
+
     def test_pending_question(self):
         asks = {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "rm x"}}
         lines = [self.line("assistant", asks, stop="tool_use")]
@@ -347,7 +392,7 @@ class ConfigTest(unittest.TestCase):
         for bad in ("", "{", "[]", '{"vms": {}}', '{"local": 3}', '{"always_on_top": "네"}', '{"vms": [{"name": "a"}]}',
                     f'{{"vms": [{node}, {node}]}}', '{"vms": [{"name": "내 PC", "ssh": "h"}]}',
                     '{"vms": [{"name": "a", "ssh": "-oProxyCommand=calc"}]}', '{"vms": [{"name": "a", "ssh": "u h"}]}',
-                    '{"local": {"every": 0}}', '{"local": {"every": "2"}}', '{"local": {"every": NaN}}'):
+                    '{"vms": [{"name": "a", "ssh": "h", "every": 60}]}', '{"local": {"every": 0}}', '{"local": {"every": "2"}}', '{"local": {"every": NaN}}'):
             with self.subTest(bad), self.assertRaises(config.ConfigError):
                 self.load(bad)
         with self.assertRaises(config.ConfigError):

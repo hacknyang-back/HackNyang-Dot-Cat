@@ -19,15 +19,18 @@ RESULT = re.compile(rb'"type": *"tool_result"')
 RESULT_ID = re.compile(rb'"tool_use_id": *"([^"]+)"')
 
 # $1 = 세션 번호, $2 = 읽을 크기. 도구가 낸 결과는 크고 쓸 데가 없어 번호만 보낸다.
+# 앞의 표시는 로그인 인사말과 가르고, 끝의 표시는 도중에 끊긴 것을 알아낸다. 끊긴 앞부분만 보면 옛 답이 마지막 답처럼 보인다.
 SCRIPT = r'''
 cd
-for file in .claude/projects/*/"$1".jsonl; do :; done
-[ -f "$file" ] || { echo none; exit; }
+echo "=== dot-cat"
+file=$(ls -t .claude/projects/*/"$1".jsonl 2>/dev/null | head -n 1)
+[ -f "$file" ] || { echo none; echo "=== end"; exit; }
 date +%s.%N
 export LC_ALL=C
 tail -c "$2" "$file" | grep -o '"tool_use_id": *"[^"]*"' | cut -d '"' -f 4 | sort -u | tr '\n' ' '
 echo
 tail -c "$2" "$file" | grep -E '"type": *"(user|assistant)"' | grep -vE '"type": *"tool_result"'
+echo "=== end"
 '''
 
 
@@ -60,8 +63,9 @@ def _from_here(session_id, size):
     paths = glob.glob(os.path.join(os.path.expanduser("~/.claude/projects/*"), session_id + ".jsonl"))
     if not paths:
         raise Unreadable("대화 기록 파일이 없어요")
-    with open(paths[-1], "rb") as f:
-        f.seek(max(0, os.path.getsize(paths[-1]) - size))
+    path = max(paths, key=os.path.getmtime)
+    with open(path, "rb") as f:
+        f.seek(max(0, os.path.getsize(path) - size))
         lines = f.read().splitlines()
     finished = {i.decode() for line in lines for i in RESULT_ID.findall(line)}
     return time.time(), finished, [x.decode("utf-8", "replace") for x in lines
@@ -69,7 +73,10 @@ def _from_here(session_id, size):
 
 
 def _from_node(node, session_id, size):
-    now, _, rest = node.run(SCRIPT, session_id, str(size)).partition("\n")
+    _, _, out = node.run(SCRIPT, session_id, str(size)).partition("=== dot-cat\n")
+    if not out.endswith("=== end\n"):
+        raise Unreadable("읽다가 끊겼어요")
+    now, _, rest = out.removesuffix("=== end\n").partition("\n")
     if now == "none":
         raise Unreadable("대화 기록 파일이 없어요")
     finished, _, lines = rest.partition("\n")
@@ -95,6 +102,7 @@ def parse(lines, finished=()):
                 continue
             if message["id"] != last:
                 parts, last = [], message["id"]
+            reading.unanswered = True  # 끝난 답이 나올 때까지는. 스스로 다시 일하기 시작한 것도 여기 걸린다
             for block in message["content"]:
                 if block["type"] == "text":
                     parts.append(block["text"])

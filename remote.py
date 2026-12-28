@@ -103,9 +103,9 @@ class Node:
 
         접속조차 못 했으면 ProbeError, 돌리다가 끊겨 결과를 모르면 TimeoutError다.
         """
-        wait(self._connect(), TIMEOUT)
+        connection = wait(self._connect(), TIMEOUT)
         try:
-            return wait(self._run(shlex.join(["sh", "-c", script, "dot-cat", *args]), data), TIMEOUT)
+            return wait(self._run(connection, shlex.join(["sh", "-c", script, "dot-cat", *args]), data), TIMEOUT)
         except (OSError, asyncssh.Error, TimeoutError, asyncio.TimeoutError):
             raise TimeoutError
 
@@ -116,11 +116,12 @@ class Node:
     async def _connect(self):
         async with self.door:
             if self.connection and not self.connection.is_closed():
-                return
+                return self.connection
             user, _, host = self.address.rpartition("@")
             try:
                 self.connection = await asyncssh.connect(host, username=user or (), **CONNECT)
                 self.shell = None
+                return self.connection
             except (OSError, ValueError, asyncssh.Error, asyncio.TimeoutError, asyncio.CancelledError) as error:
                 raise problem(error)
 
@@ -140,8 +141,11 @@ class Node:
             self._drop()
             raise problem(error)
 
-    async def _run(self, command, data):
-        done = await self.connection.run(command, input=data, encoding=None)
+    @staticmethod
+    async def _run(connection, command, data):
+        done = await connection.run(command, input=data, encoding=None)
+        if done.exit_status is None:  # asyncssh는 도중에 끊겨도 온 데까지만 조용히 돌려준다
+            raise TimeoutError
         return done.stdout.decode("utf-8", "replace")
 
     def _drop(self):

@@ -37,14 +37,20 @@ ready() {
     return 1
 }
 
-# 1. claude가 터미널 맨 앞에 있는가? (Ctrl+Z로 멈춰 있으면 글이 셸로 들어간다)
-set -- $(ps -o tty= -o stat= -p "$pid" </dev/null)
-tty=$1
-case "$2" in *+*) ;; *) no not-foreground ;; esac
-# Ctrl+G로 연 편집기처럼 키보드를 함께 잡은 다른 프로그램이 있으면 글이 그리로 간다.
-ps -t "$tty" -o pid= -o stat= </dev/null | while read -r other stat; do
-    case "$stat" in *+*) [ "$other" = "$pid" ] || readlink "/proc/$other/fd/0" ;; esac
-done | grep -qx "/dev/$tty" && no editor
+# 키보드를 claude 혼자 잡고 있는가? 아니면 까닭을 reason에 적는다.
+alone() {
+    set -- $(ps -o tty= -o stat= -p "$pid" </dev/null)
+    tty=$1 reason=not-foreground
+    case "$2" in *+*) ;; *) return 1 ;; esac   # Ctrl+Z로 멈춰 있으면 글이 셸로 들어간다
+    # Ctrl+G로 연 편집기처럼 키보드를 함께 잡은 다른 프로그램이 있으면 글이 그리로 간다.
+    reason=editor
+    ! ps -t "$tty" -o pid= -o stat= </dev/null | while read -r other stat; do
+        case "$stat" in *+*) [ "$other" = "$pid" ] || readlink "/proc/$other/fd/0" ;; esac
+    done | grep -qx "/dev/$tty"
+}
+
+# 1. claude가 터미널 맨 앞에 있는가?
+alone || no "$reason"
 
 # 2. 그 터미널이 정말 tmux의 칸인가?
 socket=$(tr '\0' '\n' <"/proc/$pid/environ" | sed -n 's/^TMUX=\([^,]*\),.*/\1/p')
@@ -61,11 +67,12 @@ tmux -S "$socket" load-buffer -b "$buffer" - || no paste-failed
 # 오는 길에 접속이 끊겨 앞부분만 왔으면 버린다.
 [ "$(tmux -S "$socket" save-buffer -b "$buffer" - </dev/null | wc -c)" -eq "$size" ] || no cut-off
 ready || no not-idle              # 물어본 때와 넣는 때 사이가 짧도록 바로 앞에서 본다
+alone || no "$reason"             # ready가 오래 걸리는 동안 Ctrl+Z나 Ctrl+G를 눌렀을 수 있다
 # 새 tmux는 붙이면서 글자를 바꾸다 한글을 깨뜨린다. -S가 그것을 끈다. 옛 tmux는 -S를 모르므로 빼고 다시 부른다.
 tmux -S "$socket" paste-buffer -S -p -d -b "$buffer" -t "$pane" </dev/null 2>/dev/null ||
     tmux -S "$socket" paste-buffer -p -d -b "$buffer" -t "$pane" </dev/null || no paste-failed
 sleep 0.5
-ready || no not-pressed
+ready && alone || no not-pressed
 
 # 4. Enter가 아니라 Ctrl+X Enter로 보낸다. Claude Code의 글 칸에서는 "보내기"지만 허락 창에서는 아무 일도 하지 않는다.
 #    그래서 바로 이 순간에 허락 창이 떠도 "허락"이 눌리지 않는다. (chat:queueSubmit, 2.1.247부터)
@@ -93,8 +100,8 @@ WHY_NOT = {
     "cut-off": ("글이 잘려 왔어요", "넣지 않았어요. 다시 보내 보세요."),
     "paste-failed": ("붙여 넣지 못했어요", "[진짜 창 열기]로 확인하세요."),
     "not-pressed": ("보내기를 못 눌렀어요", "글은 그 창의 글 칸에 있어요. 거기서 Enter를 누르세요."),
-    "no-start": ("시작을 못 봤어요", "글이 그 창의 글 칸에 남아 있을 수 있어요. [진짜 창 열기]로 보고, 없으면 다시 보내세요."),
-    "no-answer": ("들어갔는지 몰라요", "도중에 끊겼어요. [진짜 창 열기]로 확인하고 다시 보내세요."),
+    "no-start": ("시작을 못 봤어요", "들어갔는지 확인하지 못했어요. [진짜 창 열기]로 보고, 대화에도 글 칸에도 없을 때만 다시 보내세요."),
+    "no-answer": ("들어갔는지 몰라요", "도중에 끊겼어요. [진짜 창 열기]로 보고, 대화에도 글 칸에도 없을 때만 다시 보내세요."),
 }
 
 

@@ -202,11 +202,12 @@ class Tracker:
     def _without_hook(self, s, old):
         # 바로 앞에서 일하는 것을 봤고 지금 쉬는 것을 봤다. 이때만 "다 했어요".
         # 일하다가 연결이 끊겼으면 old.state가 lost/unknown이라 여기 걸리지 않는다.
-        if s.state == "busy" and not (old and old.state == "busy"):
+        working = "busy", "waiting"  # 일을 시작하자마자 허락을 물으면 waiting부터 보인다
+        if s.state in working and not (old and old.state in working):
             self._works(s.key)
         if s.state != "idle":
             self.done.discard(s.key)
-        elif old and old.state == "busy":
+        elif old and old.state == "busy" and old.talk == s.talk:
             self.done.add(s.key)
         return s
 
@@ -215,7 +216,11 @@ class Tracker:
         new = bool(s.turn) and s.turn != self.turns.get(s.key)
         self.turns[s.key] = s.turn
         turn = s.turn[0] if s.turn else ""
-        if new and old:  # 처음 본 세션의 옛 기록은 소식이 아니다
+        if old and old.talk != s.talk:  # /clear나 /resume로 다른 대화가 됐다. 그 대화의 옛 기록은 소식이 아니다
+            self.done.discard(s.key)
+            if s.state == "busy":
+                self._works(s.key)
+        elif new and old:  # 처음 본 세션의 옛 기록은 소식이 아니다
             if old.state != "busy" or turn == "busy":
                 self._works(s.key)
             if turn in ("done", "done-bg", "failed"):
