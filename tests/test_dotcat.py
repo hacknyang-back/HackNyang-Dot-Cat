@@ -364,6 +364,11 @@ class AnswerTest(unittest.TestCase):
             with self.subTest(source[:20]):
                 view.fill(source)
                 self.assertEqual(view.text.get("1.0", "end-1c"), source)
+        view.fill(fake_node.SAMPLE)
+        root.update_idletasks()
+        view.text.destroy()
+        view.forget()  # 창을 닫을 때처럼. 빈 그림이 남으면 여닫을 때마다 쌓인다
+        self.assertFalse([name for name in root.image_names() if name.startswith("pyimage")])
 
     def test_pending_question(self):
         asks = {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "rm x"}}

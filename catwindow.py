@@ -296,6 +296,7 @@ class CatWindow:
         self.keep_draft()
         self.app.windows.pop(self.id, None)
         self.root.destroy()
+        self.view.forget()
 
 
 class AnswerView:
@@ -330,6 +331,11 @@ class AnswerView:
                 control and event.keysym.lower() in ("c", "a", "insert")):
             return None
         return "break"
+
+    def forget(self):
+        """그림과 글꼴을 여기서 지운다. 그냥 두면 쓰레기 수거가 다른 스레드에서 지우려다 못 지우고 쌓인다."""
+        self.blanks.clear()
+        self.font = None
 
     def fill(self, raw):
         for button in self.buttons:
