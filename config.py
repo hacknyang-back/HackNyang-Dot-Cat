@@ -13,10 +13,10 @@ class ConfigError(Exception):
     pass
 
 
-def load(path=CONFIG):
+def load(path=None):
     """설정. 파일이 없으면 이 PC만 본다."""
     try:
-        with open(path, encoding="utf-8-sig") as f:
+        with open(path or CONFIG, encoding="utf-8-sig") as f:
             config = json.load(f)
     except FileNotFoundError:
         return {}
@@ -58,8 +58,9 @@ def check(config):
             raise ConfigError(f"이름이 겹쳐요: {name}")
 
 
-def add_node(name, address, path=CONFIG):
+def add_node(name, address, path=None):
     """노드 한 줄을 더한다. 나머지 설정은 그대로 둔다."""
+    path = path or CONFIG
     config = load(path)
     config.setdefault("vms", []).append({"name": name, "ssh": address})
     check(config)
@@ -75,10 +76,10 @@ def save(path, data):
     os.replace(temp, path)
 
 
-def load_window(path=WINDOW):
+def load_window(path=None):
     """지난번 창 자리. 없거나 망가졌으면 빈 것으로 친다."""
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path or WINDOW, encoding="utf-8") as f:
             place = json.load(f)
         good = isinstance(place, dict) and all(type(place.get(k)) is int for k in ("x", "y", "width"))
         return place if good else {}

@@ -97,11 +97,11 @@ class App:
         self.top = tk.BooleanVar(value=place.get("always_on_top", settings.get("always_on_top", True)))
         bar = tk.Frame(self.root, bg=PAPER)
         bar.pack(fill="x")
-        self.summary = tk.Label(bar, bg=PAPER, fg=FAINT, font=(FONT, 9), text="고양이를 부르는 중…")
-        self.summary.pack(side="left", padx=6)
+        self.summary = tk.Label(bar, bg=PAPER, fg=FAINT, font=(FONT, 9), anchor="w", text="고양이를 부르는 중…")
         tk.Checkbutton(bar, text="항상 위", variable=self.top, command=self.apply_top, bg=PAPER, fg=INK,
                        activebackground=PAPER, font=(FONT, 9)).pack(side="right")
         tk.Button(bar, text="+ 노드", font=(FONT, 8), command=lambda: NodeForm(self)).pack(side="right")
+        self.summary.pack(side="left", padx=6)      # 단추 뒤에 놓아야 창이 좁을 때 단추가 아니라 이 글이 잘린다
         self.shelf = tk.Frame(self.root, bg=PAPER)  # 고양이가 앉는 자리
         self.shelf.pack(fill="both", expand=True)
         self.scroll = tk.Scrollbar(self.shelf)
@@ -171,6 +171,11 @@ class App:
         x = max(left, min(self.root.winfo_x(), right - width))
         y = max(top, min(self.root.winfo_y(), bottom - title - self.expected - self.px(10)))
         self.root.geometry(f"{width}x{self.expected}+{x}+{y}")
+
+    def settle(self):
+        """고양이 자리가 달라졌을 때. 사용자가 높이를 바꾸는 중이면 되돌리지 않고 remember에 맡긴다."""
+        if self.root.winfo_height() == self.expected:
+            self.fit()
 
     def remember(self):
         """창 자리가 바뀌어 한 순간 그대로면 window.json에 적는다."""
@@ -339,7 +344,7 @@ class App:
             y += down - up + self.px(12)
         if max(y, self.px(140)) != self.cats_h:
             self.cats_h = max(y, self.px(140))
-            self.root.after_idle(self.fit)
+            self.root.after_idle(self.settle)
         count = {state: sum(s.state == state for s in cats) for state in sessions.ORDER}
         self.summary.config(text=f"답 기다림 {count['waiting']} · 다 함 {count['done']} · 일함 {count['busy']}")
 

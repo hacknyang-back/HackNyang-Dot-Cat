@@ -365,6 +365,15 @@ class ConfigTest(unittest.TestCase):
                 {"name": "a", "ssh": "u@h"}, {"name": "b", "ssh": "u@h2"}]})
             self.assertEqual(os.listdir(folder), ["config.json"])
 
+    def test_default_path_is_looked_up_each_time(self):
+        """기본 경로가 함수를 만들 때 굳으면, 시험이 진짜 config.json에 적는다 (정말 그런 적이 있다)."""
+        with tempfile.TemporaryDirectory() as folder:
+            self.addCleanup(setattr, config, "CONFIG", config.CONFIG)
+            config.CONFIG = os.path.join(folder, "config.json")
+            config.add_node("a", "u@h")
+            self.assertEqual(config.load()["vms"], [{"name": "a", "ssh": "u@h"}])
+            self.assertEqual(os.listdir(folder), ["config.json"])
+
     def test_broken_window_place_is_ignored(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "window.json")
