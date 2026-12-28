@@ -1,0 +1,77 @@
+"""리눅스의 tmux 안에 있는 세션에 프롬프트를 넣는다.
+
+글은 표준 입력 -> tmux 버퍼 -> 붙여 넣기로만 간다. 셸 명령줄에는 절대 들어가지 않는다.
+보내기 바로 앞에 VM 안에서 다시 확인하고, 하나라도 어긋나면 아무것도 넣지 않는다.
+"""
+import subprocess
+import unicodedata
+
+import sessions
+
+# $1 = claude의 프로세스 번호. 마지막에 "OK"나 "NO 까닭"을 찍는다.
+SCRIPT = sessions.REMOTE_PATH + r'''
+pid=$1
+no() { echo "NO $1"; exit 0; }
+
+# 1. 지금도 쉬고 있는가? 허락을 묻는 화면이면 붙인 글이 "허락"으로 눌릴 수 있다.
+claude agents --json </dev/null | awk -v pid="$pid" '
+    /^  [{]/ { mine = idle = 0 }
+    $0 ~ "^    \"pid\": " pid ",?$" { mine = 1 }
+    /^    "status": "idle",?$/ { idle = 1 }
+    /^  [}]/ { if (mine && idle) found = 1 }
+    END { exit !found }' || no not-idle
+
+# 2. claude가 터미널 맨 앞에 있는가? (Ctrl+Z로 멈춰 있으면 글이 셸로 들어간다)
+set -- $(ps -o tty= -o stat= -p "$pid" </dev/null)
+tty=$1
+case "$2" in *+*) ;; *) no not-foreground ;; esac
+
+# 3. 그 터미널이 정말 tmux의 칸인가?
+socket=$(tr '\0' '\n' <"/proc/$pid/environ" | sed -n 's/^TMUX=\([^,]*\),.*/\1/p')
+[ -n "$socket" ] || no no-tmux
+set -- $(tmux -S "$socket" list-panes -a -F '#{pane_tty} #{pane_id} #{pane_in_mode}' </dev/null |
+         awk -v tty="/dev/$tty" '$1 == tty { print $2, $3; exit }')
+pane=$1
+[ -n "$pane" ] || no no-tmux
+[ "$2" = 0 ] || no scrolling
+
+# 4. 표준 입력 -> 버퍼 -> 붙여 넣기(-p: 여러 줄도 한 덩어리로, -d: 버퍼는 지운다) -> Enter
+tmux -S "$socket" load-buffer -b dot-cat - || no paste-failed
+tmux -S "$socket" paste-buffer -p -d -b dot-cat -t "$pane" </dev/null || no paste-failed
+sleep 0.5
+tmux -S "$socket" send-keys -t "$pane" Enter </dev/null || no enter-failed
+echo OK
+'''
+
+WHY_NOT = {
+    "not-idle": "지금은 쉬고 있지 않아서 보내지 않았어요. 원래 창에서 답하세요.",
+    "not-foreground": "claude가 터미널 맨 앞에 있지 않아서 보내지 않았어요.",
+    "no-tmux": "tmux 밖의 세션이라 글을 넣을 수 없어요.",
+    "scrolling": "그 tmux 칸이 스크롤 중이라 보내지 않았어요. q를 눌러 나온 뒤 다시 보내세요.",
+    "paste-failed": "tmux에 붙여 넣지 못했어요.",
+    "enter-failed": "글은 붙였지만 Enter를 누르지 못했어요. 원래 창을 확인하세요.",
+}
+
+
+def clean(text):
+    """줄바꿈과 탭만 남기고 제어 문자를 지운다. ESC가 남으면 붙여 넣기 묶음을 깨고 나갈 수 있다."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")  # 옛 Tk의 쪼개진 이모지
+    return "".join(c for c in text if c in "\n\t" or unicodedata.category(c) != "Cc").strip()
+
+
+def send(host, pid, text):
+    """(넣었는가, 까닭 코드, 사용자에게 할 말). "넣었다"가 "일하기 시작했다"는 뜻은 아니다."""
+    command = sessions.remote_command(host, SCRIPT, str(int(pid)))
+    try:
+        done = subprocess.run(command, input=clean(text).encode("utf-8"), capture_output=True,
+                              timeout=sessions.TIMEOUT, creationflags=sessions.NO_WINDOW)
+    except (subprocess.TimeoutExpired, OSError):
+        return False, "unknown", "응답이 없어요. 글이 들어갔는지 모르니 원래 창을 확인하세요."
+    if done.returncode == 255:
+        return False, "lost", sessions.ssh_problem(done.stderr.decode("utf-8", "replace"))
+    answer = done.stdout.decode("utf-8", "replace").split()
+    if answer[-1:] == ["OK"]:
+        return True, "ok", ""
+    code = answer[-1] if answer[-2:-1] == ["NO"] else "unknown"
+    return False, code, WHY_NOT.get(code, "보내지 못했어요. 원래 창을 확인하세요.")
