@@ -250,24 +250,18 @@ class Panel:
         self.title.pack(fill="x")
         tk.Label(self.box, text=f"{s.cwd}\n{s.name}".strip(), bg=PAPER, fg=FAINT, font=(FONT, 8), anchor="w",
                  justify="left", wraplength=wrap).pack(fill="x")
-        if self.host:
-            self.text = tk.Text(self.box, height=4, width=10, font=(FONT, 10), wrap="word", undo=True)
-            self.text.pack(fill="x", pady=4)
-            self.text.bind("<Control-Return>", lambda _: self.send() or "break")
-            self.text.bind("<Control-Key>", self.keep_hangul)
-            self.text.focus_set()
-            hint = "Ctrl+Enter로도 보내요."
-        else:
-            hint = ("Windows의 세션에는 여기서 글을 넣을 수 없어요. 원래 창에서 쓰거나, 원격 제어(/remote-control)를 "
-                    "켠 세션이면 claude.ai/code 목록에서 위의 이름을 찾아 쓰세요.")
-        self.note = tk.Label(self.box, text=hint, bg=PAPER, fg=INK, font=(FONT, 9), anchor="w",
+        self.text = tk.Text(self.box, height=4, width=10, font=(FONT, 10), wrap="word", undo=True)
+        self.text.pack(fill="x", pady=4)
+        self.text.bind("<Control-Return>", lambda _: self.send() or "break")
+        self.text.bind("<Control-Key>", self.keep_hangul)
+        self.text.focus_set()
+        self.note = tk.Label(self.box, text="Ctrl+Enter로도 보내요.", bg=PAPER, fg=INK, font=(FONT, 9), anchor="w",
                              justify="left", wraplength=wrap)
         self.note.pack(fill="x")
         row = tk.Frame(self.box, bg=PAPER)
         row.pack(fill="x", pady=(4, 0))
         self.button = tk.Button(row, text="보내기", command=self.send, font=(FONT, 9))
-        if self.host:
-            self.button.pack(side="left")
+        self.button.pack(side="left")
         tk.Button(row, text="claude.ai/code 목록 열기", font=(FONT, 9),
                   command=lambda: webbrowser.open("https://claude.ai/code")).pack(side="left", padx=4)
         tk.Button(row, text="닫기", command=self.close, font=(FONT, 9)).pack(side="right")

@@ -1,9 +1,11 @@
-"""리눅스의 tmux 안에 있는 세션에 프롬프트를 넣는다.
+"""세션에 프롬프트를 넣는다. 리눅스는 tmux로 (아래 SCRIPT), 이 PC는 콘솔로 (win_send.py).
 
 글은 표준 입력 -> tmux 버퍼 -> 붙여 넣기로만 간다. 셸 명령줄에는 절대 들어가지 않는다.
 보내기 바로 앞에 VM 안에서 다시 확인하고, 하나라도 어긋나면 아무것도 넣지 않는다.
 """
+import os
 import subprocess
+import sys
 import unicodedata
 
 import sessions
@@ -65,9 +67,10 @@ WHY_NOT = {
     "not-foreground": "claude가 터미널 맨 앞에 있지 않아서 보내지 않았어요.",
     "editor": "편집기 같은 다른 프로그램이 열려 있어서 보내지 않았어요. 원래 창에서 닫고 다시 보내세요.",
     "no-tmux": "tmux 밖의 세션이라 글을 넣을 수 없어요.",
+    "no-console": "콘솔 창이 아니거나 관리자 권한으로 켠 창이라 글을 넣을 수 없어요.",
     "scrolling": "그 tmux 칸이 스크롤 중이라 보내지 않았어요. q를 눌러 나온 뒤 다시 보내세요.",
     "synchronized": "tmux의 칸 동기화(synchronize-panes)가 켜져 있어서 보내지 않았어요.",
-    "paste-failed": "tmux에 붙여 넣지 못했어요.",
+    "paste-failed": "붙여 넣지 못했어요. 원래 창을 확인하세요.",
     "enter-failed": "글은 붙였지만 Enter는 누르지 않았어요. 원래 창을 확인하세요.",
 }
 
@@ -80,14 +83,21 @@ def clean(text):
 
 
 def send(host, pid, text):
-    """(넣었는가, 까닭 코드, 사용자에게 할 말). "넣었다"가 "일하기 시작했다"는 뜻은 아니다."""
-    command = sessions.remote_command(host, SCRIPT, str(int(pid)))
+    """(넣었는가, 까닭 코드, 사용자에게 할 말). "넣었다"가 "일하기 시작했다"는 뜻은 아니다.
+
+    host가 None이면 이 PC의 세션이다.
+    """
+    if host:
+        command = sessions.remote_command(host, SCRIPT, str(int(pid)))
+    else:
+        here = os.path.dirname(os.path.abspath(__file__))
+        command = [sys.executable, os.path.join(here, "win_send.py"), str(int(pid))]
     try:
         done = subprocess.run(command, input=clean(text).encode("utf-8"), capture_output=True,
                               timeout=sessions.TIMEOUT, creationflags=sessions.NO_WINDOW)
     except (subprocess.TimeoutExpired, OSError):
         return False, "unknown", "응답이 없어요. 글이 들어갔는지 모르니 원래 창을 확인하세요."
-    if done.returncode == 255:
+    if host and done.returncode == 255:
         return False, "lost", sessions.ssh_problem(done.stderr.decode("utf-8", "replace"))
     answer = done.stdout.decode("utf-8", "replace").split()
     if answer[-1:] == ["OK"]:
