@@ -175,6 +175,7 @@ class Tracker:
         self.machine = machine
         self.cats = {}           # key -> 화면에 보일 Session
         self.turns = {}          # key -> 훅이 마지막으로 적은 (상태, 시각)
+        self.unhooked = False    # 우리가 이 컴퓨터의 훅을 뺐다. 기록이 없는 세션은 훅이 없는 세션으로 본다
         self.done = set()        # 일이 끝난 것을 봤고, 사용자가 아직 누르지 않은 key
         self.notified = {}       # key -> 이미 알린 (상태, 까닭)
         self.began = {}          # key -> 이번 일을 시작한 것을 본 때(이 PC의 시계). 옛 답을 가려낼 때 쓴다
@@ -192,6 +193,8 @@ class Tracker:
             old = before.get(s.key)
             if s.pid == 0 and s.state in ("idle", "stopped") and (old is None or old.state == "idle"):
                 continue  # 예전에 끝난 백그라운드 세션은 보여 주지 않는다
+            if self.unhooked and not s.turn:
+                self.turns.pop(s.key, None)
             s = self._with_hook(s, old) if s.turn or s.key in self.turns else self._without_hook(s, old)
             if s.state == "idle" and s.key in self.done:
                 failed = s.turn[:1] == ("failed",)

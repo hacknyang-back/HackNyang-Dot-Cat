@@ -22,6 +22,7 @@ import helper  # noqa: E402
 import helpwindow  # noqa: E402
 import hooks  # noqa: E402
 import looks  # noqa: E402
+import nodewindow  # noqa: E402
 import realwindow  # noqa: E402
 import register  # noqa: E402
 import remote  # noqa: E402
@@ -167,6 +168,18 @@ class HookTest(unittest.TestCase):
         self.assertEqual(self.see("busy"), ("busy", "", 0))                    # /clear: 기록이 사라졌다
         self.assertEqual(self.see("idle"), ("idle", "", 0))
 
+    def test_after_our_hook_is_removed(self):
+        """훅을 빼면 기록이 더 오지 않는다. 훅이 처음부터 없던 세션처럼 봐야 끝난 것도, 들어간 글도 안다."""
+        self.see("busy", "busy", "10")
+        self.see("idle", "done", "20")
+        self.tracker.seen("1")
+        self.tracker.unhooked = True
+        self.assertEqual(self.see("idle", "done", "20"), ("idle", "", 0))      # 빼기 전에 읽어 둔 것이 늦게 왔다
+        self.assertEqual(self.see("idle"), ("idle", "", 0))
+        worked = self.tracker.worked["1"]
+        self.assertEqual(self.see("busy"), ("busy", "", 0))
+        self.assertEqual(self.tracker.worked["1"], worked + 1)
+        self.assertEqual(self.see("idle"), ("done", "", 1))
 
     def test_other_talk_in_same_window_is_not_done(self):
         """/resume로 옮겨 간 세션의 옛 기록을 방금 끝난 일로 보면 안 된다."""
@@ -356,6 +369,46 @@ class AppTest(unittest.TestCase):
         config.remove_node("ok")
         self.until(lambda: app.results.empty())
         self.assertEqual({c.machine for c in app.cats()}, {"long"})
+
+    def test_removing_the_hook_is_remembered(self):
+        app = self.start("hook")
+        window = app.open_nodes()
+        self.addCleanup(setattr, hooks, "on", hooks.on)
+        hooks.on = lambda *given, **more: "고쳤어요"
+        for action, unhooked in ("remove", True), ("install", False):
+            window.show_one("hook")
+            window.hook("hook", action, "지문")
+            self.until(lambda: not window.busy)
+            self.assertEqual(app.trackers["hook"].unhooked, unhooked)
+
+    def test_hook_button_never_means_this_pc_by_mistake(self):
+        """asyncssh가 없으면 노드의 node도 None이다. hooks.on에게 None은 "이 PC"라서 넘기면 안 된다."""
+        app = self.start("hook")
+        window = app.open_nodes()
+        asked = []
+        self.addCleanup(setattr, hooks, "on", hooks.on)
+        hooks.on = lambda *given, **more: asked.append(given) or ("지문", "글")
+        app.watchers["hook"].node = None
+        window.show_one("hook")
+        window.hook("hook", "install")
+        self.until(lambda: not window.busy)
+        self.assertEqual(asked, [])
+        self.assertIn("asyncssh", window.note["text"])
+
+    def test_sending_while_asked_about_removing(self):
+        app = self.start("ok")
+        window = app.open_nodes()
+        s = app.cats()[0]
+
+        def yes(*_, **__):                                # 묻는 창이 떠 있는 동안 답 창에서 [보내기]를 눌렀다
+            app.sending[s.machine, s.key] = "글"
+            return True
+        self.addCleanup(setattr, nodewindow.messagebox, "askyesno", nodewindow.messagebox.askyesno)
+        nodewindow.messagebox.askyesno = yes
+        window.remove("ok")
+        self.assertIn("ok", app.watchers)
+        self.assertEqual(len(config.load()["vms"]), 1)
+        self.assertIn("보내는 중", window.note["text"])
 
     def test_empty_window_says_what_to_do(self):
         app = self.start()

@@ -200,12 +200,12 @@ class NodeWindow:
         self.work(address, lambda count: self.tell(f"연결돼요. 지금 세션이 {count}개 있어요."), "연결하지 못했어요")
 
     def remove(self, name):
-        if self.app.sending_to(name):
-            self.tell("그 컴퓨터에 글을 보내는 중이에요. 끝난 뒤에 다시 누르세요.")
-            return
         if not messagebox.askyesno("dot-cat", f"{name}을(를) 냥이 창에서 지울까요?\n\n그 컴퓨터의 세션과 파일은 그대로예요. "
                                    "넣어 둔 훅과 SSH 열쇠도 남아요. 훅은 지우기 전에 [훅 빼기…]로 빼세요.\n"
                                    "이 노드의 답 창에 쓰던 글은 사라져요.", parent=self.root):
+            return
+        if self.app.sending_to(name):   # 묻는 동안에도 답 창에서는 보낼 수 있어서, 대답을 들은 뒤에 본다
+            self.tell("지우지 않았어요 — 그 컴퓨터에 글을 보내는 중이에요. 끝난 뒤에 다시 누르세요.")
             return
         try:
             config.remove_node(name)
@@ -221,11 +221,15 @@ class NodeWindow:
         """expect가 없으면 무엇이 바뀌는지만 보여 주고, 있으면 정말 바꾼다."""
         if self.busy:
             return
+        watcher = self.app.watchers[name]
+        if watcher.address and not watcher.node:   # node가 None이면 hooks.on은 이 PC를 고친다
+            self.tell("안 됐어요 — asyncssh를 깔아야 해요 (README)")
+            return
         self.busy = True
         self.lock("disabled")
         self.clear_plan()
         self.tell("바꾸는 중…" if expect else "무엇이 바뀌는지 보는 중…")
-        node, calls = self.app.watchers[name].node, self.app.calls
+        node, calls, tracker = watcher.node, self.app.calls, self.app.trackers[name]
         step = action if expect else {"install": "preview", "remove": "preview-remove"}[action]
 
         def run():
@@ -239,6 +243,8 @@ class NodeWindow:
 
         def finish(done, why):
             self.busy = False
+            if expect and not why:
+                tracker.unhooked = action == "remove"   # 앞으로 기록이 오지 않는 것을 알아야 옛 기록에 매이지 않는다
             if not self.root.winfo_exists():
                 return
             self.lock("normal")
