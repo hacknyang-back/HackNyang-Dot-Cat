@@ -8,16 +8,17 @@ import struct
 import subprocess
 import sys
 
+import config
+import sessions
 import sprites
 
-HERE = os.path.dirname(os.path.abspath(__file__))
 # 경로는 환경 변수로 넘긴다. 명령 글에 끼워 넣으면 따옴표가 든 폴더 이름에서 깨진다.
 MAKE = r"""
 $folder = if ($env:DOTCAT_FOLDER) { $env:DOTCAT_FOLDER } else { [Environment]::GetFolderPath('Desktop') }
 $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $folder 'dot-cat.lnk'))
 $link.TargetPath = $env:DOTCAT_PYTHON
-$link.Arguments = '"' + $env:DOTCAT_APP + '"'
-$link.WorkingDirectory = Split-Path $env:DOTCAT_APP
+if ($env:DOTCAT_APP) { $link.Arguments = '"' + $env:DOTCAT_APP + '"' }
+$link.WorkingDirectory = $env:DOTCAT_HERE
 $link.IconLocation = $env:DOTCAT_ICON
 $link.Save()
 """
@@ -33,18 +34,27 @@ def icon(path):
         f.write(picture)
 
 
-def main(folder=""):
-    # 가상 환경이나 WindowsApps의 pythonw.exe는 진짜를 한 번 더 켜는 껍데기라 메모리를 15MB 더 쓴다.
-    python = os.path.join(sys.base_prefix, "pythonw.exe")
-    if not os.path.exists(python):
-        sys.exit(f"pythonw.exe를 찾지 못했어요: {python}")
-    image = os.path.join(HERE, "dotcat.ico")
-    icon(image)
-    done = subprocess.run(["powershell", "-NoProfile", "-Command", MAKE], env=dict(
-        os.environ, DOTCAT_FOLDER=os.path.abspath(folder) if folder else "", DOTCAT_PYTHON=python,
-        DOTCAT_APP=os.path.join(HERE, "dotcat.pyw"), DOTCAT_ICON=image))
-    sys.exit(done.returncode or print("dot-cat 바로가기를 만들었어요."))
+def make(folder=""):
+    """만들었으면 "", 못 만들었으면 까닭."""
+    if config.FROZEN:   # exe는 그림을 품고 있고, 옵션 없이 켜면 된다
+        python = image = sys.executable
+        app = ""
+    else:
+        # 가상 환경이나 WindowsApps의 pythonw.exe는 진짜를 한 번 더 켜는 껍데기라 메모리를 15MB 더 쓴다.
+        python = os.path.join(sys.base_prefix, "pythonw.exe")
+        if not os.path.exists(python):
+            return f"pythonw.exe를 찾지 못했어요: {python}"
+        app, image = os.path.join(config.HERE, "dotcat.pyw"), os.path.join(config.HERE, "dotcat.ico")
+        icon(image)
+    try:
+        done = subprocess.run(["powershell", "-NoProfile", "-Command", MAKE], creationflags=sessions.NO_WINDOW,
+                              stdin=subprocess.DEVNULL, capture_output=True, timeout=60, env=dict(
+            os.environ, DOTCAT_FOLDER=os.path.abspath(folder) if folder else "", DOTCAT_PYTHON=python,
+            DOTCAT_APP=app, DOTCAT_HERE=config.APP, DOTCAT_ICON=image))
+    except (OSError, subprocess.TimeoutExpired):
+        return "바로가기를 만들지 못했어요 (PowerShell을 부르지 못함)."
+    return "바로가기를 만들지 못했어요." if done.returncode or done.stderr else ""
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:2])
+    sys.exit(make(*sys.argv[1:2]) or print("dot-cat 바로가기를 만들었어요."))

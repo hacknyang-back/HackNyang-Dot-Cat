@@ -22,6 +22,7 @@ import sender
 import sessions
 import sprites
 from catwindow import CatWindow
+from helpwindow import HelpWindow
 from nodewindow import NodeWindow
 from toast import Toaster
 from ui import FAINT, FONT, INK, PAPER
@@ -127,6 +128,7 @@ class App:
         tk.Checkbutton(bar, text="항상 위", variable=self.top, command=self.apply_top, bg=PAPER, fg=INK,
                        activebackground=PAPER, font=(FONT, 9)).pack(side="right")
         tk.Button(bar, text="노드", font=(FONT, 8), command=self.open_nodes).pack(side="right")
+        tk.Button(bar, text=" ? ", font=(FONT, 8), command=self.open_help).pack(side="right")
         self.summary.pack(side="left", padx=6)      # 단추 뒤에 놓아야 창이 좁을 때 단추가 아니라 이 글이 잘린다
         self.shelf = tk.Frame(self.root, bg=PAPER)  # 고양이가 앉는 자리
         self.shelf.pack(fill="both", expand=True)
@@ -497,6 +499,9 @@ class App:
 
     def open_nodes(self):
         return self.open_once("nodes", lambda: NodeWindow(self))
+
+    def open_help(self):
+        return self.open_once("help", lambda: HelpWindow(self))
 
     def seen(self, id):
         self.trackers[id[0]].seen(id[1])

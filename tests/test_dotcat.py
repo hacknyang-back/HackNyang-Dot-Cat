@@ -17,6 +17,7 @@ import config  # noqa: E402
 import demo  # noqa: E402
 import fake_node  # noqa: E402
 import helper  # noqa: E402
+import helpwindow  # noqa: E402
 import hooks  # noqa: E402
 import register  # noqa: E402
 import remote  # noqa: E402
@@ -349,6 +350,17 @@ class AppTest(unittest.TestCase):
         config.remove_node("ok")
         self.until(lambda: app.results.empty())
         self.assertEqual({c.machine for c in app.cats()}, {"long"})
+
+    def test_help_copies_the_command_as_it_is(self):
+        app = self.start("ok")
+        window = app.open_help()
+        self.assertIs(app.open_help(), window)            # 두 번 눌러도 창은 하나
+        for number, (_, _, steps) in enumerate(helpwindow.PAGES):
+            window.show(number)
+            for _, command in filter(lambda step: step[1], steps):
+                window.copy(command)
+                self.assertEqual(window.root.clipboard_get(), command)
+                self.assertNotIn("\n", command)           # 여러 줄을 붙이면 암호를 묻는 곳에 다음 줄이 들어간다
 
     def test_add_by_one_line(self):
         app = self.start("ok")

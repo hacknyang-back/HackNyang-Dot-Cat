@@ -40,9 +40,18 @@ jobs:
           path: dist/dot-cat-v*
           if-no-files-found: error
 
+  node:   # 도움말의 명령과 노드에서 도는 글은 진짜 우분투에서 돌려 본다
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 tests/node_check.py
+
   release:
     if: github.ref_type == 'tag'
-    needs: windows
+    needs: [windows, node]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
