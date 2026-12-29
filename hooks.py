@@ -160,6 +160,12 @@ def apply(action, folder=None):
         print("원래 설정:", backup)
 
 
+def source():
+    """이 파일 자체. 노드로 보내 거기서 돌린다. exe에는 이 파일을 따로 넣어 둔다 (build.py)."""
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "hooks.py"), "rb") as f:
+        return f.read()
+
+
 def main(args):
     folder = None
     if "--folder" in args:
@@ -182,13 +188,12 @@ def main(args):
     import remote
     more = ["--folder", folder] if folder else []
     script = 'PYTHONUTF8=1 python3 - "$@" 2>&1; [ $? = 0 ] || echo "실패했어요"'
-    with open(__file__, "rb") as source:
-        try:
-            print(remote.Node(name, host).run(script, action, "--here", *more, data=source.read()).strip())
-        except sessions.ProbeError as error:
-            sys.exit(f"{name}: {error.detail}")
-        except TimeoutError:
-            sys.exit(f"{name}: 도중에 끊겼어요. 노드의 설정을 확인하고 다시 부르세요.")
+    try:
+        print(remote.Node(name, host).run(script, action, "--here", *more, data=source()).strip())
+    except sessions.ProbeError as error:
+        sys.exit(f"{name}: {error.detail}")
+    except TimeoutError:
+        sys.exit(f"{name}: 도중에 끊겼어요. 노드의 설정을 확인하고 다시 부르세요.")
 
 
 if __name__ == "__main__":

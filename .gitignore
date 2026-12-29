@@ -3,3 +3,5 @@ window.json
 dotcat.ico
 libs/
 __pycache__/
+build/
+dist/

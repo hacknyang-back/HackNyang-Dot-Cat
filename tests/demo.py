@@ -3,14 +3,11 @@ import importlib.machinery
 import importlib.util
 import os
 import sys
-import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path[:0] = [os.path.dirname(HERE), HERE]
-import config  # noqa: E402
+sys.path.insert(0, HERE)
+import safe  # noqa: E402, F401  진짜 집 폴더와 설정을 가린다
 import fake_node  # noqa: E402
-
-config.CONFIG, config.WINDOW = (os.path.join(tempfile.mkdtemp(), n) for n in ("config.json", "window.json"))
 
 
 def load_app():

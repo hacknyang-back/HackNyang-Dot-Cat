@@ -57,7 +57,7 @@ def write(console, text):
     return kernel.WriteConsoleInputW(console, records, len(chars), written) and written.value == len(chars)
 
 
-def main(pid, text):
+def put(pid, text):
     if not ready(pid):
         return "NO not-idle"
     kernel.FreeConsole()
@@ -80,9 +80,12 @@ def main(pid, text):
     return "OK"
 
 
-if __name__ == "__main__":
+def main(pid):
     try:
-        answer = main(int(sys.argv[1]), sys.stdin.buffer.read().decode("utf-8"))
+        print(put(int(pid), sys.stdin.buffer.read().decode("utf-8")))
     except sessions.ProbeError:
-        answer = "NO not-idle"
-    print(answer)
+        print("NO not-idle")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

@@ -1,11 +1,11 @@
 """진짜 Claude 창을 연다. 이 PC의 세션은 그 창을 앞으로, tmux 세션은 새 터미널에서 ssh로 붙는다."""
 import ctypes
-import os
 import shlex
 import subprocess
 import sys
 from ctypes import wintypes
 
+import helper
 import sessions
 
 NEW_CONSOLE = 0x10
@@ -45,7 +45,7 @@ def open_tmux(address, pid, startup=None):
 
 def find(pid):
     """이 PC의 세션이 보이는 창. 못 찾으면 0. 남의 콘솔에 잠깐 붙어야 해서 다른 프로세스에 맡긴다."""
-    done = subprocess.run([sys.executable, os.path.abspath(__file__), str(int(pid))], stdin=subprocess.DEVNULL,
+    done = subprocess.run(helper.command("realwindow", str(int(pid))), stdin=subprocess.DEVNULL,
                           capture_output=True, text=True, timeout=10, creationflags=sessions.NO_WINDOW)
     return int(done.stdout.strip() or 0)
 
@@ -110,6 +110,9 @@ def _processes():
     return found
 
 
+def main(pid):
+    print(_console_window(int(pid)) or _parent_window(int(pid)))
+
+
 if __name__ == "__main__":
-    target = int(sys.argv[1])
-    print(_console_window(target) or _parent_window(target))
+    main(sys.argv[1])

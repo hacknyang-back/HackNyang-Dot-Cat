@@ -2,6 +2,13 @@
 
 켜는 법 (PowerShell): Start-Process pythonw dotcat.pyw
 """
+import sys
+
+if __name__ == "__main__" and sys.argv[1:]:  # 창 말고 따로 도는 일 (helper.py). Tk를 읽기 전에 갈라야 가볍다
+    import helper
+    helper.main(sys.argv[1:])
+    sys.exit()
+
 import ctypes
 import queue
 import threading
@@ -486,11 +493,20 @@ class NodeForm:
 
 def main():
     ctypes.WinDLL("shcore").SetProcessDpiAwareness(1)  # 고양이가 흐려지지 않게
+    if config.FROZEN:  # exe는 자기 폴더의 DLL을 먼저 찾게 되어 있고 자식도 물려받는다. ssh와 claude에는 그러지 않게 한다
+        ctypes.windll.kernel32.SetDllDirectoryW(None)
     try:
+        brought = config.bring_old()
         settings = config.load()
     except config.ConfigError as error:
-        messagebox.showerror("dot-cat", f"config.json이 이상해서 켜지 못했어요.\n{error}")
+        messagebox.showerror("dot-cat", f"설정 파일이 이상해서 켜지 못했어요.\n{error}\n\n{error.path}")
         return
+    except OSError as error:
+        messagebox.showerror("dot-cat", f"설정을 읽거나 옮기지 못해 켜지 못했어요.\n{error}")
+        return
+    if brought:
+        messagebox.showinfo("dot-cat", "전에 쓰던 설정을 새 자리로 베껴 왔어요. 이제 새 자리의 것만 읽어요.\n"
+                            f"원본은 그대로 있어요.\n\n새 자리: {config.CONFIG}\n원본: {brought}")
     App(settings, config.load_window()).root.mainloop()
 
 

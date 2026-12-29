@@ -1,22 +1,39 @@
-"""config.json을 읽고 살핀다. 틀렸으면 어디가 틀렸는지 한국어로 알린다. 창 자리는 window.json에 적는다."""
+"""config.json을 읽고 살핀다. 틀렸으면 어디가 틀렸는지 한국어로 알린다. 창 자리는 window.json에 적는다.
+
+둘 다 %LOCALAPPDATA%\\dot-cat 에 둔다. 새 버전을 다른 폴더에 풀어도 설정이 남는다.
+"""
 import json
 import os
 import re
+import shutil
+import sys
 import tempfile
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-CONFIG, WINDOW = os.path.join(HERE, "config.json"), os.path.join(HERE, "window.json")
+VERSION = "0.2.0"
+FROZEN = getattr(sys, "frozen", False)               # exe로 켰는가
+HERE = os.path.dirname(os.path.abspath(__file__))    # 코드가 있는 폴더. exe면 _internal
+APP = os.path.dirname(sys.executable) if FROZEN else HERE   # 사용자가 보는 폴더. 0.1.0은 설정을 여기 두었다
+DATA = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/AppData/Local"), "dot-cat")
+CONFIG, WINDOW = os.path.join(DATA, "config.json"), os.path.join(DATA, "window.json")
 ADDRESS = re.compile(r"([\w.][\w.+-]*@)?\w[\w.:-]*")   # 사용자이름@주소, 또는 ~/.ssh/config에 적은 이름
 
 
 class ConfigError(Exception):
-    pass
+    path = ""   # 틀린 파일
 
 
 def load(path=None):
     """설정. 파일이 없으면 이 PC만 본다."""
     try:
-        with open(path or CONFIG, encoding="utf-8-sig") as f:
+        return _load(path or CONFIG)
+    except ConfigError as error:
+        error.path = path or CONFIG
+        raise
+
+
+def _load(path):
+    try:
+        with open(path, encoding="utf-8-sig") as f:
             config = json.load(f)
     except FileNotFoundError:
         return {}
@@ -58,6 +75,62 @@ def check(config):
             raise ConfigError(f"이름이 겹쳐요: {name}")
 
 
+def bring_old():
+    """프로그램 폴더에 있던 0.1.0의 설정을 새 자리로 베껴 온다. 원본은 그대로 둔다.
+
+    새 자리에 이미 있으면 아무것도 하지 않는다. 가져왔으면 원본의 경로, 아니면 "".
+    """
+    old = os.path.join(APP, "config.json")
+    if os.path.exists(CONFIG) or not os.path.exists(old):
+        return ""
+    load(old)   # 틀린 설정이면 여기서 ConfigError. 고칠 파일이 하나뿐이게 베끼기 전에 본다
+    os.makedirs(DATA, exist_ok=True)
+    if os.path.exists(os.path.join(APP, "window.json")) and not os.path.exists(WINDOW):
+        shutil.copyfile(os.path.join(APP, "window.json"), WINDOW)
+    temp = CONFIG + ".new"
+    shutil.copyfile(old, temp)
+    os.replace(temp, CONFIG)
+    return old
+
+
+def bring_nodes(path):
+    """다른 곳에 있는 config.json의 노드를 더한다. 이름이나 주소가 이미 있는 것은 건너뛴다. 더한 노드들을 돌려준다."""
+    config, found = load(), load(path).get("vms", [])
+    mine = config.setdefault("vms", [])
+    names = {config.get("local", {}).get("name", "내 PC"), *(vm["name"] for vm in mine)}
+    new = [vm for vm in found if vm["name"] not in names and vm["ssh"] not in {m["ssh"] for m in mine}]
+    if new:
+        mine += new
+        check(config)
+        save(CONFIG, config)
+    return new
+
+
+def change_node(old, name, address):
+    """노드(또는 이 PC) 한 줄의 이름과 주소를 바꾼다. 적어 둔 다른 값(every 따위)은 그대로 둔다."""
+    config = load()
+    if old == config.get("local", {}).get("name", "내 PC"):
+        config.setdefault("local", {})["name"] = name
+    else:
+        next(vm for vm in config.get("vms", []) if vm["name"] == old).update(name=name, ssh=address)
+    check(config)
+    save(CONFIG, config)
+
+
+def remove_node(name):
+    config = load()
+    config["vms"] = [vm for vm in config.get("vms", []) if vm["name"] != name]
+    save(CONFIG, config)
+
+
+def free_name(base, taken):
+    """겹치지 않는 이름. docker가 있으면 docker 2."""
+    name, number = base, 2
+    while name in taken:
+        name, number = f"{base} {number}", number + 1
+    return name
+
+
 def add_node(name, address, path=None):
     """노드 한 줄을 더한다. 나머지 설정은 그대로 둔다."""
     path = path or CONFIG
@@ -69,6 +142,7 @@ def add_node(name, address, path=None):
 
 def save(path, data):
     """반쯤 쓴 파일이 생기지 않게 옆에 다 쓴 뒤 한 번에 바꾼다."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     handle, temp = tempfile.mkstemp(dir=os.path.dirname(path))
     with open(handle, "w", encoding="utf-8", newline="\n") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)

@@ -1,18 +1,20 @@
 """python -m unittest discover tests"""
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
 import tkinter as tk
 import unittest
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path[:0] = [os.path.dirname(HERE), HERE]
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import safe  # noqa: E402  반드시 맨 먼저. 진짜 집 폴더를 가린다
 import answers  # noqa: E402
 import catwindow  # noqa: E402
 import config  # noqa: E402
 import fake_node  # noqa: E402
+import helper  # noqa: E402
 import hooks  # noqa: E402
 import remote  # noqa: E402
 import sender  # noqa: E402
@@ -431,6 +433,87 @@ class ConfigTest(unittest.TestCase):
                 with open(path, "w") as f:
                     f.write(text)
                 self.assertEqual(config.load_window(path), {})
+
+
+class SettingsFolderTest(unittest.TestCase):
+    """설정은 %LOCALAPPDATA%에 있고, 0.1.0의 설정은 원본을 두고 베껴 온다."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.app, data = os.path.join(folder.name, "app"), os.path.join(folder.name, "data")
+        os.mkdir(self.app)
+        for name in "APP", "DATA", "CONFIG", "WINDOW":
+            self.addCleanup(setattr, config, name, getattr(config, name))
+        config.APP, config.DATA = self.app, data
+        config.CONFIG, config.WINDOW = os.path.join(data, "config.json"), os.path.join(data, "window.json")
+
+    def write(self, path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def read(self, path):
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_tests_cannot_reach_the_real_home(self):
+        for path in os.path.expanduser("~"), sessions.HOME, os.environ["LOCALAPPDATA"]:
+            self.assertTrue(path.startswith(safe.HOME), path)
+        self.assertIn(b"127.0.0.1", remote.CONNECT["known_hosts"])
+
+    def test_old_settings_are_copied_once_and_kept(self):
+        old, text = os.path.join(self.app, "config.json"), '{"vms": [{"name": "a", "ssh": "u@h", "every": 5}]}'
+        self.assertEqual(config.bring_old(), "")          # 옮길 것이 없다
+        self.write(old, text)
+        self.write(os.path.join(self.app, "window.json"), '{"x": 1, "y": 2, "width": 3}')
+        self.assertEqual(config.bring_old(), old)
+        self.assertEqual((self.read(old), self.read(config.CONFIG)), (text, text))
+        self.assertEqual(config.load_window()["x"], 1)
+        self.write(old, "{}")
+        self.assertEqual(config.bring_old(), "")          # 새 자리의 것을 덮어쓰지 않는다
+        self.assertEqual(self.read(config.CONFIG), text)
+
+    def test_broken_old_settings_are_not_copied(self):
+        old = os.path.join(self.app, "config.json")
+        self.write(old, "{")
+        with self.assertRaises(config.ConfigError) as caught:
+            config.bring_old()
+        self.assertEqual(caught.exception.path, old)      # 어느 파일을 고칠지 알려 준다
+        self.assertFalse(os.path.exists(config.CONFIG))
+
+    def test_change_remove_and_bring_nodes(self):
+        self.write(config.CONFIG, '{"always_on_top": false, "vms": [{"name": "a", "ssh": "u@h", "every": 5}]}')
+        config.change_node("a", "b", "u@h2")
+        self.assertEqual(config.load(), {"always_on_top": False, "vms": [{"name": "b", "ssh": "u@h2", "every": 5}]})
+        config.change_node("내 PC", "책상", "")
+        self.assertEqual(config.load()["local"], {"name": "책상"})
+        with self.assertRaises(config.ConfigError):
+            config.change_node("b", "책상", "u@h2")
+        other = os.path.join(self.app, "other.json")
+        self.write(other, '{"vms": [{"name": "b", "ssh": "u@x"}, {"name": "c", "ssh": "u@h2"}, {"name": "d", "ssh": "u@d"}]}')
+        self.assertEqual([vm["name"] for vm in config.bring_nodes(other)], ["d"])
+        self.assertEqual(config.bring_nodes(other), [])
+        config.remove_node("b")
+        self.assertEqual([vm["name"] for vm in config.load()["vms"]], ["d"])
+
+    def test_free_name(self):
+        self.assertEqual([config.free_name("a", t) for t in ([], ["a"], ["a", "a 2"])], ["a", "a 2", "a 3"])
+
+
+class HelperTest(unittest.TestCase):
+    def test_exe_calls_itself(self):
+        self.addCleanup(setattr, config, "FROZEN", config.FROZEN)
+        self.assertEqual(helper.command("win_send", "1"), [sys.executable, os.path.join(config.HERE, "win_send.py"), "1"])
+        self.assertTrue(os.path.exists(helper.command("realwindow")[1]))
+        config.FROZEN = True
+        self.assertEqual(helper.command("win_send", "1"), [sys.executable, "--win_send", "1"])
+
+    def test_self_check_passes_and_says_so(self):
+        done = subprocess.run([sys.executable, os.path.join(config.HERE, "dotcat.pyw"), "--check"], capture_output=True,
+                              timeout=60)
+        text = done.stdout.decode("utf-8")
+        self.assertEqual((done.returncode, text.count("PASS"), text.count("FAIL")), (0, 3, 0), text)
 
 
 class SpriteTest(unittest.TestCase):

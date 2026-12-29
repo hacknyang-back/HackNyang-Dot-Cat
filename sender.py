@@ -3,11 +3,10 @@
 글은 표준 입력 -> tmux 버퍼 -> 붙여 넣기로만 간다. 셸 명령줄에는 절대 들어가지 않는다.
 보내기 바로 앞에 VM 안에서 다시 확인하고, 하나라도 어긋나면 아무것도 넣지 않는다.
 """
-import os
 import subprocess
-import sys
 import unicodedata
 
+import helper
 import sessions
 
 # $1 = claude의 프로세스 번호, $2 = 글의 바이트 수. 마지막에 "OK"나 "NO 까닭"을 찍는다.
@@ -131,8 +130,7 @@ def send(node, pid, text):
         if node:
             answer = node.run(SCRIPT, str(int(pid)), str(len(data)), data=data)
         else:
-            here = os.path.dirname(os.path.abspath(__file__))
-            answer = subprocess.run([sys.executable, os.path.join(here, "win_send.py"), str(int(pid))], input=data,
+            answer = subprocess.run(helper.command("win_send", str(int(pid))), input=data,
                                     capture_output=True, timeout=sessions.TIMEOUT,
                                     creationflags=sessions.NO_WINDOW).stdout.decode("utf-8", "replace")
     except sessions.ProbeError:
