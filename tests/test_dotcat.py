@@ -22,6 +22,7 @@ import helper  # noqa: E402
 import helpwindow  # noqa: E402
 import hooks  # noqa: E402
 import looks  # noqa: E402
+import realwindow  # noqa: E402
 import register  # noqa: E402
 import remote  # noqa: E402
 import sender  # noqa: E402
@@ -356,6 +357,12 @@ class AppTest(unittest.TestCase):
         self.until(lambda: app.results.empty())
         self.assertEqual({c.machine for c in app.cats()}, {"long"})
 
+    def test_empty_window_says_what_to_do(self):
+        app = self.start()
+        self.assertEqual(app.canvas.find_all(), ())       # 아직 물어보는 중이면 "없다"고 하지 않는다
+        self.until(lambda: app.canvas.find_all())
+        self.assertIn("고양이가 없어요", app.canvas.itemcget(app.canvas.find_all()[0], "text"))
+
     def test_dress_up_stays_after_restart(self):
         app = self.start("ok")
         s = next(c for c in app.cats() if c.cwd.endswith("blog"))
@@ -687,6 +694,56 @@ class ConfigTest(unittest.TestCase):
                 with open(path, "w") as f:
                     f.write(text)
                 self.assertEqual(config.load_window(path), {})
+
+
+class ThisPcTest(unittest.TestCase):
+    """이 PC의 콘솔에 글 넣기와 창 찾기. 가짜 claude를 새 콘솔에 띄운다.
+
+    환경 변수 DOTCAT_EXE가 있으면 그 exe로 한다 (묶은 뒤에도 되는지 본다).
+    """
+
+    def setUp(self):
+        folder = tempfile.mkdtemp(dir=safe.HOME)
+        self.got, self.list = os.path.join(folder, "got.txt"), os.path.join(folder, "list.json")
+        self.claude = subprocess.Popen([sys.executable, os.path.join(safe.HERE, "fake_claude.py"), self.got],
+                                       creationflags=subprocess.CREATE_NEW_CONSOLE)
+        self.addCleanup(self.claude.wait)
+        self.addCleanup(self.claude.kill)
+        self.say("idle")
+        with open(os.path.join(folder, "claude.cmd"), "w") as f:
+            f.write(f'@type "{self.list}"')
+        self.addCleanup(os.environ.update, PATH=os.environ["PATH"])
+        os.environ["PATH"] = folder + os.pathsep + os.environ["PATH"]
+        exe = os.environ.get("DOTCAT_EXE")
+        if exe:
+            self.addCleanup(setattr, helper, "command", helper.command)
+            helper.command = lambda name, *args: [exe, "--" + name, *args]
+        limit = time.monotonic() + 10
+        while not os.path.exists(self.got) or not os.path.getsize(self.got):
+            self.assertLess(time.monotonic(), limit)
+            time.sleep(0.05)
+
+    def say(self, status):
+        with open(self.list, "w") as f:
+            json.dump([dict(pid=self.claude.pid, cwd="C:/w", status=status, sessionId="s", startedAt=1)], f)
+
+    def read(self):
+        time.sleep(0.5)
+        with open(self.got, encoding="utf-8", newline="") as f:
+            return f.read()
+
+    def test_words_arrive_as_they_are(self):
+        self.assertEqual(sender.send(None, self.claude.pid, "안녕 🐱\n둘째 \"줄\" $(x)"), "")
+        self.assertEqual(self.read(), "|\x1b[200~안녕 🐱\r둘째 \"줄\" $(x)\x1b[201~\x18\r")
+
+    def test_nothing_is_typed_while_it_waits_for_permission(self):
+        self.say("waiting")
+        self.assertEqual(sender.send(None, self.claude.pid, "안녕"), "not-idle")
+        self.assertEqual(self.read(), "|")
+
+    def test_window_is_found(self):
+        window = realwindow.find(self.claude.pid)
+        self.assertTrue(realwindow.user32.IsWindowVisible(window))
 
 
 class SettingsFolderTest(unittest.TestCase):

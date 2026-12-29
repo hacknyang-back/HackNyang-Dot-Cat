@@ -34,6 +34,10 @@ jobs:
         run: python -X utf8 -m unittest discover tests -v
       - name: exe 묶기와 자기 점검
         run: python -X utf8 build.py
+      - name: 묶은 exe로 이 PC의 콘솔에 글 넣기
+        env:
+          DOTCAT_EXE: dist/dot-cat/dot-cat.exe
+        run: python -X utf8 -m unittest discover tests -k ThisPcTest -v
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows

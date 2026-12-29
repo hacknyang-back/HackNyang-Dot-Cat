@@ -113,6 +113,7 @@ class App:
         self.cell_w = self.px(112)
         self.images, self.frame, self.layout, self.names = {}, 0, None, {}
         self.windows = {}      # (컴퓨터, key) -> 열린 CatWindow
+        self.heard = False     # 컴퓨터 하나라도 답했는가. 그 전에는 고양이가 없다고 말하지 않는다
         self.looks = Looks()   # 사용자가 고른 이름, 털색, 옷
         self.others = {}       # 하나씩만 여는 창들: 이름 -> 창
         self.drafts = {}       # (컴퓨터, key) -> 쓰다 만 글. 메모리에만 둔다
@@ -340,6 +341,8 @@ class App:
                 continue  # 이름을 바꾸기 전에 읽은 것이다
             tracker = self.trackers[watcher.machine]
             before = tracker.cats
+            changed |= not self.heard
+            self.heard = True
             if error:
                 tracker.fail(error)
             else:
@@ -485,6 +488,10 @@ class App:
             for i in row:
                 c.move(f"cat{i}", 0, y - up + self.px(4))
             y += down - up + self.px(12)
+        if not cats and self.heard:
+            c.create_text(c.winfo_width() // 2, self.px(66), width=c.winfo_width() - self.px(40), justify="center",
+                          fill=INK, font=(FONT, 9), text="아직 고양이가 없어요.\n\n이 PC에서 Claude Code를 켜거나, [노드]에서 다른 "
+                          "컴퓨터를 더하세요. 처음이면 [?]를 누르세요.")
         if max(y, self.px(140)) != self.cats_h:
             self.cats_h = max(y, self.px(140))
             self.root.after_idle(self.settle)
