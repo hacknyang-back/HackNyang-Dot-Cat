@@ -13,24 +13,58 @@
 - 답을 기다리는 고양이가 맨 앞, 다 한 고양이가 그다음입니다. 기다리거나 다 하면 말풍선과 Windows 알림이 한 번 뜹니다.
 - AI를 부르지 않습니다. 토큰을 쓰지 않습니다. (내가 넣는 글은 물론 그 세션에서 토큰을 씁니다.)
 
-## 켜는 법
+## 켜는 법 (파이썬 없이)
 
-필요한 것: Windows 10/11, Python 3.10 이상, Claude Code. 이 폴더에서 PowerShell로 합니다.
+Windows 10/11 (64비트)이면 됩니다.
+
+1. [Releases](https://github.com/hacknyang-back/HackNyang-Dot-Cat/releases/latest)에서 `dot-cat-v…-windows-x64.zip`을 받습니다.
+2. 받은 파일이 올라온 것과 같은지 봅니다. PowerShell에서 아래를 치고, 나온 값을 같은 곳의 `.sha256` 파일에 적힌 값과 견줍니다.
+   ```powershell
+   Get-FileHash $env:USERPROFILE\Downloads\dot-cat-v0.2.0-windows-x64.zip
+   ```
+3. 압축을 풀고 `dot-cat` 폴더의 **dot-cat.exe**를 두 번 누릅니다. `_internal` 폴더는 exe 옆에 그대로 두세요.
+
+- 서명을 사지 않은 프로그램이라 처음에 "Windows의 PC 보호" 창이 뜰 수 있습니다. 2번의 값이 같을 때만 [추가 정보] → [실행]을 누르세요.
+- 창의 **[?]**에 노드 준비부터 막혔을 때까지 적혀 있습니다. 명령마다 [복사]가 있습니다. 바탕 화면 바로가기도 거기서 만듭니다.
+- 자동으로 시작하지 않습니다. 이미 켜져 있을 때 또 켜면 켜져 있던 창이 앞으로 나옵니다.
+
+**설정이 있는 곳.** `%LOCALAPPDATA%\dot-cat` 폴더입니다. 새 버전을 다른 폴더에 풀어도 설정과 고양이의 모습이 남습니다.
+0.1.0을 쓰던 분은 예전 폴더의 `config.json`을 [노드]의 [전에 쓰던 config.json 가져오기]로 고르세요. 원본은 지우지 않습니다.
+(파이썬으로 켜면서 폴더에 `config.json`이 있던 분은 처음 켤 때 저절로 베껴 옵니다. 그 뒤로는 새 자리의 것만 읽습니다.)
+
+### 파이썬으로 켜기
+
+Python 3.10 이상이 있고 코드를 고쳐 보고 싶으면 이 폴더에서 PowerShell로 합니다.
 
 ```powershell
 python -m pip install --target libs -r requirements.txt
 python shortcut.py
 ```
 
-첫 줄은 SSH 라이브러리(asyncssh)를 이 폴더의 `libs`에만 깝니다. 다른 Python 프로그램에는 영향이 없습니다. 이 PC의 세션만 볼 거면 건너뛰어도 됩니다.
-둘째 줄은 바탕 화면에 **dot-cat 바로가기**를 만듭니다. 두 번 누르면 켜집니다. 자동으로 시작하게 하지는 않습니다.
-
-바로가기 없이 켜려면 `Start-Process pythonw dotcat.pyw`, 진짜 세션 없이 구경만 하려면 `python tests/demo.py`입니다.
+첫 줄은 SSH 라이브러리(asyncssh)를 이 폴더의 `libs`에만 깝니다. 다른 Python 프로그램에는 영향이 없습니다.
+둘째 줄은 바탕 화면에 **dot-cat 바로가기**를 만듭니다. 바로가기 없이 켜려면 `Start-Process pythonw dotcat.pyw`,
+진짜 세션 없이 구경만 하려면 `python tests/demo.py`입니다. exe를 직접 묶는 법은 [build.py](build.py)에 있습니다.
 
 ## 노드 더하기
 
-아래의 **SSH 준비**를 한 번 한 다음, 창의 [+ 노드]를 눌러 이름과 주소를 넣습니다. 접속이 되는 것을 확인한 뒤에만 `config.json`에 적습니다.
-직접 고치려면 `config.example.json`을 `config.json`으로 복사하고 창을 다시 켭니다. `config.json`은 git에 올라가지 않습니다.
+노드는 Claude Code가 도는 다른 리눅스 컴퓨터입니다. Claude Code와 SSH 서버만 있으면 됩니다. 켜는 법은 창의 [?]에 있습니다.
+글을 넣고 [진짜 창 열기]를 하려면 Claude를 tmux 안에서 켜야 합니다.
+
+![노드 창](docs/connect.png)
+
+1. [노드]를 누르고 `사용자이름@주소`를 넣고 **[연결]**을 누릅니다. `~/.ssh/config`에 적어 둔 컴퓨터는 단추로 나옵니다.
+2. 이미 열쇠로 들어갈 수 있는 컴퓨터면 바로 끝납니다. 처음이면 **새 터미널 창**이 뜹니다. 거기서 직접 합니다.
+   - **지문**(fingerprint)을 보여 주면, 노드에서 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`로 본 것과 같을 때만 `yes`를 칩니다.
+   - 그 컴퓨터의 **비밀번호**를 칩니다. 이 터미널의 ssh가 바로 받습니다. 냥이 창은 받지도 저장하지도 않습니다.
+3. 다시 붙어 보고, 되는 것을 확인한 뒤에만 설정에 적습니다.
+
+> 이 PC에 SSH 열쇠가 하나도 없으면 `~/.ssh/id_ed25519`를 새로 만듭니다. **암호가 없는 열쇠**라서, 이 PC에 들어온 사람은 노드에도
+> 들어갈 수 있습니다. 있는 열쇠는 절대 덮어쓰지 않습니다. 암호가 걸린 열쇠를 쓰려면 ssh-agent에 맡겨야 합니다 ([?]의 "막히면").
+
+[고치기]에서 이름과 주소를 바꾸거나 지웁니다. 지워도 노드의 세션과 파일, 넣어 둔 훅과 열쇠는 그대로입니다.
+
+직접 고치려면 `%LOCALAPPDATA%\dot-cat\config.json`을 이렇게 쓰고 다시 켭니다.
+`every`는 상태를 읽는 간격(초)입니다. 안 적으면 2초이고 1에서 45까지 됩니다.
 
 ```json
 {
@@ -43,33 +77,7 @@ python shortcut.py
 }
 ```
 
-`every`는 상태를 읽는 간격(초)입니다. 안 적으면 2초이고 1에서 45까지 됩니다.
-노드에는 Claude Code와 SSH 서버만 있으면 됩니다. 글을 넣고 [진짜 창 열기]를 하려면 Claude를 tmux 안에서 켜야 합니다.
 한 대가 꺼지거나 느려도 나머지는 그대로 돕니다.
-
-### SSH 준비 (노드마다 한 번)
-
-dot-cat은 비밀번호를 묻지 않고, 처음 보는 컴퓨터를 저절로 믿지도 않습니다. 그래서 아래를 PowerShell에서 직접 합니다.
-
-> **함정:** 아래 명령을 여러 줄 한꺼번에 붙이지 마세요. `ssh-keygen`이 암호를 묻는 곳에 다음 줄이 들어가
-> 나도 모르는 암호가 걸린 열쇠가 생길 수 있습니다. 한 줄씩 붙이고, 끝난 것을 본 뒤 다음 줄로 갑니다.
-
-1. 열쇠가 없으면 만듭니다. 이 PC에는 ssh-agent가 꺼져 있을 때가 많습니다. 그때 열쇠에 암호를 걸면 dot-cat이 쓰지 못합니다.
-   암호 없는 열쇠는 이 PC에 들어온 사람이 노드에도 들어갈 수 있다는 뜻이니 알고 고르세요.
-   ```powershell
-   ssh-keygen -t ed25519 -N '""'
-   ```
-   `-N '""'`는 암호를 묻지 않고 암호 없이 만들라는 뜻입니다. 이 따옴표는 Windows PowerShell(5.1)에서 쓰는 모양입니다.
-   이미 열쇠가 있어 덮어쓸지 물으면 `n`으로 멈추고 있는 열쇠를 쓰세요.
-2. 공개 열쇠를 노드에 넣습니다. 처음 접속하면 지문(fingerprint)을 보여 줍니다. 노드에서
-   `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`로 본 것과 같을 때만 `yes`라고 합니다.
-   ```powershell
-   type $env:USERPROFILE\.ssh\id_ed25519.pub | ssh 사용자이름@192.168.0.10 "umask 077; mkdir -p ~/.ssh; cat >> ~/.ssh/authorized_keys"
-   ```
-3. 비밀번호를 묻지 않고 세션 목록이 나오면 끝입니다.
-   ```powershell
-   ssh -o BatchMode=yes 사용자이름@192.168.0.10 'PATH=$HOME/.local/bin:$PATH claude agents --json'
-   ```
 
 ## 고양이가 하는 말
 
@@ -109,12 +117,28 @@ dot-cat은 비밀번호를 묻지 않고, 처음 보는 컴퓨터를 저절로 �
 - 여러 줄이거나 긴 글은 Claude Code가 "붙여 넣은 글"로 표시해 Claude에게 주고, 탭을 빈칸 넷으로 바꿉니다. 직접 붙여 넣어도 같습니다.
 - 원래 창에 쓰다 만 글이 있으면 그 뒤에 붙으니 조심하세요.
 
+## 꾸미기
+
+<img src="docs/dress.png" alt="이름, 털색, 옷을 고르는 창" width="270">
+
+고양이를 누르고 [꾸미기]를 누르면 이름과 털색, 옷을 고릅니다. 컴퓨터와 폴더에 붙으므로, 같은 폴더에서 다시 켠 Claude도 같은 고양이입니다.
+이름을 지어 줘도 폴더 이름은 그 아래에 작게 보입니다.
+
+## 알림
+
+기다리거나 다 하면 Windows 알림이 한 번 뜹니다. 누르면 그 고양이의 창이 열립니다. 동시에 여러 마리의 소식이면 하나로 묶어 알리고,
+누르면 고양이 창이 앞으로 나옵니다. 알림은 가장 새것 하나만 남습니다.
+
 ## 훅 넣기 (노드마다 한 번, 안 해도 됩니다)
 
 Claude가 뒤에서 서버를 켜 두면 공식 상태는 답이 끝나도 계속 "일하는 중"입니다. 훅을 넣으면 답이 끝난 때를 정확히 압니다.
-그때는 "다 했어요! (뒤에서 명령 도는 중)"가 뜹니다. `config.json`에 적은 이름으로 부릅니다. 이 PC의 이름(`내 PC`)도 됩니다.
+그때는 "다 했어요! (뒤에서 명령 도는 중)"가 뜹니다.
+
+[노드] → [고치기] → **[훅 넣기…]**를 누르면 어느 파일에 무엇이 더해지는지 먼저 보여 줍니다. [이대로 바꾸기]를 눌러야 바뀝니다.
+보는 사이에 그 파일이 바뀌었으면 고치지 않고 다시 보라고 합니다. [훅 빼기…]도 같습니다. 파이썬으로 켜는 분은 글로도 됩니다.
 
 ```powershell
+python hooks.py preview "docker"
 python hooks.py install "docker"
 python hooks.py remove "docker"
 ```
@@ -127,11 +151,13 @@ python hooks.py remove "docker"
 
 ## 안전
 
-- SSH 열쇠만 씁니다. 비밀번호는 묻지도 저장하지도 않습니다. `known_hosts`에 없거나 지문이 바뀐 컴퓨터는 거절합니다.
+- SSH 열쇠만 씁니다. 비밀번호는 받지도 저장하지도 않습니다. 열쇠를 등록할 때 한 번, 새 터미널의 ssh에 사람이 직접 칩니다.
+- `known_hosts`에 없거나 지문이 바뀐 컴퓨터는 거절합니다. ssh 설정에 "묻지 말고 믿어라"가 있어도 등록할 때는 사람에게 묻습니다.
 - 밖에서 들어오는 포트를 열지 않습니다.
 - 대화 기록은 **고양이를 누를 때만** 읽습니다. SSH로만 오가고 이 PC의 파일이나 로그에 적지 않습니다.
 - 넣는 글은 표준 입력과 tmux 버퍼(이 PC는 콘솔 입력)로만 갑니다. 셸 명령줄에는 들어가지 않습니다.
-- `~/.claude` 설정은 `hooks.py`를 직접 부를 때만 바뀝니다.
+- `~/.claude` 설정은 훅을 넣거나 뺄 때만, 보여 준 대로만 바뀝니다. `~/.ssh`에는 열쇠가 없을 때 만드는 새 열쇠와, 사람이 yes를 친 지문만 더해집니다.
+- 허락을 대신 눌러 주지 않습니다.
 
 ## 알아 둘 한계
 
@@ -141,7 +167,8 @@ python hooks.py remove "docker"
 - 네트워크가 소리 없이 끊기면 알아채는 데 12초쯤 걸립니다.
 - 폴더 신뢰를 묻는 첫 화면의 세션은 `claude agents`에 나오지 않아 고양이도 없습니다.
 - 이모지는 한 가지 색으로 보입니다(tkinter의 한계). 복사하면 원래 이모지입니다.
-- 두 번 켜면 창이 두 개 뜨고 알림도 두 번 옵니다.
+- 노드는 리눅스만 됩니다. 도움말의 명령은 우분투와 데비안의 것입니다.
+- 0.1.0과 0.2.0을 함께 켜면 서로를 모릅니다. 옛 창은 직접 닫으세요.
 
 훅이 없는 노드만 그런 것:
 
@@ -153,19 +180,25 @@ python hooks.py remove "docker"
 
 | 파일 | 하는 일 |
 | :- | :- |
-| `dotcat.pyw` | 고양이 창, 보낸 글이 들어갔는지 확인, 노드 더하기 |
+| `dotcat.pyw` | 고양이 창, 보낸 글이 들어갔는지 확인 |
 | `catwindow.py` | 고양이를 누르면 열리는 창 |
+| `nodewindow.py`, `register.py` | [노드] 창, SSH 열쇠 등록 |
+| `helpwindow.py` | [?] 도움말 |
+| `dresswindow.py`, `looks.py` | [꾸미기] 창, 고른 모습 적어 두기 |
 | `sessions.py` | 이 PC의 상태 읽기, "다 했어요"와 알림을 정하는 규칙 |
 | `remote.py` | 노드와 SSH로 이야기하기 |
 | `answers.py` | 대화 기록에서 마지막 답 찾기 |
 | `sender.py`, `win_send.py` | 글 넣기 (tmux, 이 PC의 콘솔) |
 | `realwindow.py` | 진짜 창 찾기, tmux에 붙기 |
-| `config.py` | `config.json`과 창 자리(`window.json`) |
-| `hooks.py` | 노드에 훅 넣고 빼기 |
+| `config.py` | 설정과 창 자리 |
+| `hooks.py` | 훅 미리 보기, 넣고 빼기 |
+| `doorbell.py`, `toast.py` | 두 번 켠 것과 알림 누른 것 듣기, Windows 알림 |
+| `sprites.py`, `ui.py` | 글자로 그린 고양이와 옷, 함께 쓰는 색과 단추 |
 | `shortcut.py` | 바로가기 만들기 |
-| `sprites.py`, `toast.py` | 글자로 그린 고양이, Windows 알림 |
+| `build.py`, `selfcheck.py`, `helper.py` | exe 묶기, 빠진 것 없는지 스스로 살피기, 따로 도는 일 부르기 |
 | `tests/` | 시험과 가짜 노드. `python -m unittest discover tests` |
 
 막힌 곳과 고친 과정은 [DEV_LOG.md](DEV_LOG.md), 다음에 할 일은 [ROADMAP.md](ROADMAP.md)에 있습니다.
 
-라이선스는 [Apache-2.0](LICENSE)입니다. 고양이는 직접 그렸습니다. SSH는 [asyncssh](https://github.com/ronf/asyncssh)(EPL-2.0 또는 GPL-2.0 이상)를 쓰며, 이 저장소에 담지 않고 따로 깝니다.
+라이선스는 [Apache-2.0](LICENSE)입니다. 고양이는 직접 그렸습니다. SSH는 [asyncssh](https://github.com/ronf/asyncssh)(EPL-2.0 또는 GPL-2.0 이상)를 씁니다. 이 저장소에는 담지 않습니다.
+zip에는 asyncssh, cryptography, Python, Tcl/Tk 따위가 함께 들어 있고, 그 라이선스는 zip 안의 `licenses` 폴더에 있습니다.
