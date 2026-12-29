@@ -410,6 +410,23 @@ class AppTest(unittest.TestCase):
         self.assertEqual(len(config.load()["vms"]), 1)
         self.assertIn("보내는 중", window.note["text"])
 
+    def test_click_after_many_redraws(self):
+        """다시 그릴 때마다 무엇을 등록하면 켜 둔 동안 계속 쌓인다 (exe의 파이썬 3.13에서 샜다)."""
+        app = self.start("ok")
+
+        def commands():
+            return len(app.root.tk.splitlist(app.root.tk.call("info", "commands")))
+        before = commands()
+        for _ in range(20):
+            app.redraw()
+        self.assertEqual(commands(), before)
+        app.root.update()
+        for number, s in enumerate(sessions.in_order(app.cats())[:2]):   # 눌린 자리의 고양이가 열린다
+            left, top, right, bottom = app.canvas.bbox(f"cat{number}")
+            app.canvas.event_generate("<Button-1>", x=(left + right) // 2, y=(top + bottom) // 2)
+            app.root.update()
+            self.assertEqual(list(app.windows)[number:], [(s.machine, s.key)])
+
     def test_empty_window_says_what_to_do(self):
         app = self.start()
         self.assertEqual(app.canvas.find_all(), ())       # 아직 물어보는 중이면 "없다"고 하지 않는다

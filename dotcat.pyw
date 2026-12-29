@@ -112,6 +112,7 @@ class App:
         self.dot = max(2, round(2.6 * self.unit))        # 고양이 점 하나의 크기
         self.cell_w = self.px(112)
         self.images, self.frame, self.layout, self.names = {}, 0, None, {}
+        self.seats = {}        # 그림의 꼬리표 -> 거기 앉은 고양이
         self.windows = {}      # (컴퓨터, key) -> 열린 CatWindow
         self.heard = False     # 컴퓨터 하나라도 답했는가. 그 전에는 고양이가 없다고 말하지 않는다
         self.looks = Looks()   # 사용자가 고른 이름, 털색, 옷
@@ -146,6 +147,7 @@ class App:
         self.canvas.pack(side="left", fill="both", expand=True)
         self.cats_h = self.px(140)                  # 고양이를 다 보이는 데 필요한 높이
         self.canvas.bind("<MouseWheel>", self.wheel)
+        self.canvas.bind("<Button-1>", self.clicked)   # 고양이마다 tag_bind를 하면 다시 그릴 때마다 옛것이 남아 샌다
         self.canvas.bind("<Configure>", lambda _: self.redraw())
 
         self.apply_top()
@@ -476,7 +478,7 @@ class App:
         cats, c = sessions.in_order(self.cats()), self.canvas
         self.names = sessions.folder_names(cats)
         c.delete("all")
-        self.layout = []
+        self.layout, self.seats = [], {}
         columns = max(1, c.winfo_width() // self.cell_w)
         y = 0
         for start in range(0, len(cats), columns):  # 한 줄씩. 이름이 긴 고양이가 있으면 그 줄만 높아진다
@@ -528,7 +530,7 @@ class App:
         for text, color, size in (s.machine, FAINT, 9), (self.called(s), INK, 9), (folder, FAINT, 7), (can, FAINT, 7):
             if text:
                 y = self.canvas.bbox(write(y, text, color, size))[3]
-        self.canvas.tag_bind(tag, "<Button-1>", lambda _: self.open(s))
+        self.seats[tag] = s
 
     def bubble(self, color, tag):
         """"say" 꼬리표가 붙은 글을 둘러싸는 말풍선."""
@@ -540,6 +542,12 @@ class App:
         self.canvas.tag_lower(box, "say")
 
     # ---- 고양이를 누르면 ----
+
+    def clicked(self, _):
+        for tag in self.canvas.gettags("current"):   # 마우스 밑의 그림
+            if tag in self.seats:
+                self.open(self.seats[tag])
+                return
 
     def open(self, s):
         """그 세션의 창을 연다. 이미 열려 있으면 앞으로 가져와 다시 읽는다."""
