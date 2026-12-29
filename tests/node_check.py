@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from unittest import mock
 
 if not os.environ.get("GITHUB_ACTIONS"):
@@ -47,8 +48,15 @@ for _, _, steps in helpwindow.PAGES:
             continue
         if command.startswith("tmux new"):   # 터미널이 있어야 한다. 두 번째에는 있는 것에 들어간다
             for _ in range(2):
-                sh("timeout", "3", "script", "-qec", command, "/dev/null", env=dict(os.environ, TERM="xterm"))
-            assert good("tmux", "list-sessions", "-F", "#{session_name}").split() == ["work"]
+                screen = subprocess.Popen(["script", "-qec", command, "/dev/null"], stdin=subprocess.PIPE,
+                                          stdout=subprocess.DEVNULL, env=dict(os.environ, TERM="xterm"))
+                time.sleep(2)
+                assert screen.poll() is None
+                assert good("tmux", "list-sessions", "-F", "#{session_name} #{session_attached}") == "work 1\n"
+                screen.stdin.write(b"\x02d")   # Ctrl+B, D: 나오지만 꺼지지 않는다
+                screen.stdin.flush()
+                screen.wait(10)
+                assert good("tmux", "list-sessions", "-F", "#{session_name} #{session_attached}") == "work 0\n"
             continue
         said = good("bash", "-c", command)
         if "is-active" in command:
