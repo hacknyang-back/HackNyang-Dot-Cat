@@ -24,7 +24,6 @@ class CatWindow:
         self.talk, self.missed = "", False               # 읽은 대화의 번호, 못 본 사이에 새 답이 있었을 수 있는지
         self.worked, self.old = 0, ""                    # 읽을 때의 "일한 횟수", 보이는 답이 새것이 아니면 그 까닭
         self.root = tk.Toplevel(app.root, bg=PAPER, padx=8, pady=6)
-        self.root.title(f"{s.machine} · {app.names.get(self.id, '')}")
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 
         self.title = self.label(size=9, bold=True)
@@ -40,6 +39,7 @@ class CatWindow:
         bottom = self.row(side="bottom")
         self.send_button = self.button(bottom, "보내기 (Ctrl+Enter)", self.send)
         self.button(bottom, "진짜 창 열기", self.open_real)
+        self.button(bottom, "꾸미기", lambda: self.app.dress(s), "right")
         self.note = self.label(side="bottom")
         self.text = tk.Text(self.root, height=6, width=10, font=(FONT, 10), wrap="word", undo=True)
         self.text.pack(side="bottom", fill="x", pady=4)
@@ -104,6 +104,8 @@ class CatWindow:
 
     def refresh(self):
         s = self.session()
+        if s:
+            self.root.title(f"{s.machine} · {self.app.called(s)}")
         state = " · ".join(filter(None, [sessions.LABEL[s.state], s.detail])) if s else "끝난 세션이에요"
         self.title.config(text=f"{self.id[0]} — {state}" + (f"\n{s.cwd}" if s else ""))
         why, busy = sender.why_not(s), self.app.is_sending(self.id)

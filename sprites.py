@@ -60,6 +60,22 @@ QUESTION = [(0, 10, "zzz"), (1, 11, "zz"), (3, 11, "z")]
 CUT = [(0, 10, "r  r"), (1, 11, "rr"), (2, 11, "rr"), (3, 10, "r  r")]
 
 FACE = NOSE + CHEEKS
+
+# 옷. 몸 위에, 그러나 앞발이나 노트북보다는 아래에 그린다. 대문자는 옷에만 쓰는 색이다 (WEAR_COLORS).
+WEARS = {
+    "": ("없음", []),
+    "scarf": ("목도리", [(13, 4, "oRRRRRRRRRRRRRRo"), (14, 4, "oRQRRQRRQRRQRRQo"), (15, 4, "ooooooooooRRRooo"),
+                      (16, 13, "oRQRo"), (17, 13, "oRRRo"), (18, 13, "oQRQo"), (19, 13, "ooooo")]),
+    "bow": ("리본", [(13, 7, "ooo    ooo"), (14, 7, "oBBBooBBBo"), (15, 7, "oBBoVVoBBo"), (16, 7, "oBBBooBBBo"),
+                    (17, 7, "ooo    ooo")]),
+    "flower": ("꽃핀", [(2, 17, "FF FF"), (3, 17, "FFYFF"), (4, 18, "YYY"), (5, 17, "FFYFF"), (6, 17, "FF FF")]),
+    "stripes": ("줄무늬 옷", [(14, 6, "WWWWWWWWWWWW"), (15, 5, "SSSSSSSSSSSSSS"), (16, 5, "WWWWWWWWWWWWWW"),
+                         (17, 5, "SSSSSSSSSSSSSS"), (18, 5, "WWWWWWWWWWWWWW"), (19, 5, "SSSSSSSSSSSSSS")]),
+    "overalls": ("멜빵바지", [(14, 7, "DD      DD"), (15, 7, "DD      DD"), (16, 7, "YDDDDDDDDY"), (17, 6, "DDDDDDDDDDDD"),
+                          (18, 5, "DDDDEEEEEEDDDD"), (19, 5, "DDDDEEEEEEDDDD"), (20, 5, "DDoDDDDDDDDoDD")]),
+}
+WEAR_COLORS = {"R": "#d9534f", "Q": "#f7d9c4", "B": "#4f86c6", "V": "#2f5d95", "F": "#f7a8c4", "Y": "#f5b301",
+               "W": "#fbfbf6", "S": "#4f7cac", "D": "#4a6fa5", "E": "#6f93c4"}
 FRAMES = {  # 상태마다 두 장
     "busy": [EYES_DOWN + FACE + LAPTOP + PAW_LEFT, EYES_DOWN + FACE + LAPTOP + PAW_RIGHT],
     "waiting": [EYES_OPEN + FACE + TAIL_UP + WAVE_HIGH, EYES_OPEN + FACE + TAIL_DOWN + WAVE_LOW],
@@ -70,9 +86,10 @@ FRAMES = {  # 상태마다 두 장
     "lost": [EYES_SHUT + NOSE + TAIL_DOWN + CUT] * 2,
 }
 
-FURS = [  # (털, 밝은 털)
-    ("#f0a04b", "#fde3bf"), ("#8d99ae", "#dfe5ee"), ("#5b5560", "#a9a3ad"), ("#f4efe6", "#ffffff"),
-    ("#a9744f", "#ecd2b8"), ("#e9c46a", "#fff3cf"), ("#c58fa0", "#f7dfe5"), ("#7fa88b", "#dcecdf"),
+FURS = [  # (털, 밝은 털, 이름). 순서를 바꾸면 고르지 않은 고양이의 색이 달라진다
+    ("#f0a04b", "#fde3bf", "치즈"), ("#8d99ae", "#dfe5ee", "회색"), ("#5b5560", "#a9a3ad", "까망"),
+    ("#f4efe6", "#ffffff", "하양"), ("#a9744f", "#ecd2b8", "갈색"), ("#e9c46a", "#fff3cf", "노랑"),
+    ("#c58fa0", "#f7dfe5", "분홍"), ("#7fa88b", "#dcecdf", "풀빛"),
 ]
 GREY = ("#c9c9c9", "#e6e6e6")
 COLORS = {"o": "#3b3038", "p": "#f2a0a8", "e": "#2a2228", "w": "#ffffff", "g": "#7c8aa0",
@@ -84,26 +101,27 @@ def fur_for(name):
     return FURS[zlib.crc32(name.encode("utf-8")) % len(FURS)]
 
 
-def draw(state, frame):
+def draw(state, frame, wear=""):
     """점 글자의 24x24 목록."""
     rows = [list(half + half[::-1]) for half in HEAD + BODY]
     rows += [["."] * SIZE for _ in range(SIZE - len(rows))]
-    for y, x, dots in FRAMES[state][frame]:
+    for y, x, dots in WEARS[wear][1] + FRAMES[state][frame]:
         for i, dot in enumerate(dots):
             if dot != " ":
                 rows[y][x + i] = dot
     return rows
 
 
-def png(state, frame, fur, scale):
+def png(state, frame, fur, scale, wear=""):
     """tkinter의 PhotoImage(data=...)에 그대로 넣을 수 있는 PNG."""
-    if state in ("unknown", "lost"):
-        fur = GREY
-    colors = dict(COLORS, f=fur[0], l=fur[1])
+    clothes = WEAR_COLORS
+    if state in ("unknown", "lost"):   # 옷까지 잿빛이어야 한눈에 다르다
+        fur, clothes = GREY, {dot: "#dcdcdc" if dot in "QWEV" else "#aeaeae" for dot in WEAR_COLORS}
+    colors = {**COLORS, **clothes, "f": fur[0], "l": fur[1]}
     rgba = {dot: bytes.fromhex(c[1:]) + b"\xff" for dot, c in colors.items()}
     rgba["."] = b"\0\0\0\0"
     raw = b""
-    for row in draw(state, frame):
+    for row in draw(state, frame, wear):
         raw += (b"\0" + b"".join(rgba[dot] * scale for dot in row)) * scale
 
     def chunk(kind, body):

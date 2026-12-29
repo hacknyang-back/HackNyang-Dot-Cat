@@ -11,6 +11,7 @@ if __name__ == "__main__" and sys.argv[1:]:  # 창 말고 따로 도는 일 (hel
 
 import ctypes
 import queue
+import re
 import threading
 import time
 import tkinter as tk
@@ -22,7 +23,9 @@ import sender
 import sessions
 import sprites
 from catwindow import CatWindow
+from dresswindow import DressWindow
 from helpwindow import HelpWindow
+from looks import Looks
 from nodewindow import NodeWindow
 from toast import Toaster
 from ui import FAINT, FONT, INK, PAPER
@@ -108,6 +111,7 @@ class App:
         self.cell_w = self.px(112)
         self.images, self.frame, self.layout, self.names = {}, 0, None, {}
         self.windows = {}      # (컴퓨터, key) -> 열린 CatWindow
+        self.looks = Looks()   # 사용자가 고른 이름, 털색, 옷
         self.others = {}       # 하나씩만 여는 창들: 이름 -> 창
         self.drafts = {}       # (컴퓨터, key) -> 쓰다 만 글. 메모리에만 둔다
         self.sending = {}      # (컴퓨터, key) -> 보내는 중인 글. 확인하는 동안은 (보내기 전 worked, 그만 볼 때, 글)
@@ -142,7 +146,7 @@ class App:
         self.canvas.bind("<Configure>", lambda _: self.redraw())
 
         self.apply_top()
-        self.root.iconphoto(True, self.image("idle", 0, "#f0a04b"))
+        self.root.iconphoto(True, self.image("idle", 0, "#f0a04b", ""))
         self.root.update()
         if place:
             self.root.geometry(f"{max(place['width'], self.cell_w + self.px(20))}x{self.root.winfo_height()}"
@@ -173,6 +177,9 @@ class App:
         return any(id[0] == name for id in self.sending)
 
     def close_windows(self, name):
+        dress = self.others.get("dress")
+        if dress and dress.root.winfo_exists() and dress.s.machine == name:
+            dress.close()
         for id in [id for id in self.windows if id[0] == name]:
             self.windows[id].close()
 
@@ -184,6 +191,7 @@ class App:
         self.trackers = {(name if n == old else n): t for n, t in self.trackers.items()}
         self.watchers = {(name if n == old else n): w for n, w in self.watchers.items()}
         self.trackers[name].rename(name)
+        self.looks.rename(old, name)
         watcher = self.watchers[name]
         if address != watcher.address:
             watcher.stop()
@@ -322,18 +330,18 @@ class App:
         if changed or self.layout is None:
             self.redraw()
         self.frame ^= 1
-        for item, state, fur in self.layout:
-            self.canvas.itemconfig(item, image=self.image(state, self.frame, fur))
+        for item, state, fur, wear in self.layout:
+            self.canvas.itemconfig(item, image=self.image(state, self.frame, fur, wear))
         for window in list(self.windows.values()):
             window.refresh()
         self.remember()
 
     def notify(self, news):
-        names = sessions.folder_names(self.cats())
+        self.names = sessions.folder_names(self.cats())
         if news:
             self.canvas.yview_moveto(0)  # 소식이 있는 고양이는 맨 앞에 있다
         for s in news:
-            self.toaster.show(f"{s.machine} · {names.get((s.machine, s.key), '')}",
+            self.toaster.show(f"{s.machine} · {self.called(s)}",
                               sessions.LABEL[s.state] + (f" {s.detail}" if s.detail else ""))
 
     # ---- 글 넣기 ----
@@ -406,12 +414,24 @@ class App:
     def cats(self):
         return [s for tracker in self.trackers.values() for s in tracker.cats.values()]
 
-    def image(self, state, frame, fur_color):
-        key = state, frame, fur_color
+    def image(self, state, frame, fur_color, wear):
+        key = state, frame, fur_color, wear
         if key not in self.images:
             fur = next(f for f in sprites.FURS if f[0] == fur_color)
-            self.images[key] = tk.PhotoImage(data=sprites.png(state, frame, fur, self.dot))
+            self.images[key] = tk.PhotoImage(data=sprites.png(state, frame, fur, self.dot, wear))
         return self.images[key]
+
+    def called(self, s):
+        """고양이를 부르는 이름. 지어 준 이름이 있으면 그것, 없으면 폴더 이름. 같은 폴더의 고양이들은 뒤의 번호로 가른다."""
+        folder, mine = self.names.get((s.machine, s.key), ""), self.looks.of(s)["name"]
+        twin = re.search(r" #\d+$", folder)
+        return mine + (twin[0] if twin else "") if mine else folder
+
+    def dress(self, s):
+        """꾸미기 창을 연다. 다른 고양이의 것이 열려 있으면 그 자리에서 바꾼다."""
+        if "dress" in self.others and self.others["dress"].root.winfo_exists():
+            self.others["dress"].close()
+        return self.open_once("dress", lambda: DressWindow(self, s))
 
     def redraw(self):
         """고양이 목록이 바뀌었을 때만 부른다. 평소에는 그림만 바꾼다."""
@@ -455,13 +475,15 @@ class App:
             self.bubble(paint, tag)
         self.canvas.dtag("say")
 
-        fur = sprites.fur_for(s.machine + s.cwd)[0]
-        item = self.canvas.create_image(x, 0, anchor="n", image=self.image(s.state, 0, fur), tags=tag)
-        self.layout.append((item, s.state, fur))
+        look = self.looks.of(s)
+        fur, wear = look["fur"] or sprites.fur_for(s.machine + s.cwd)[0], look["wear"]
+        item = self.canvas.create_image(x, 0, anchor="n", image=self.image(s.state, 0, fur, wear), tags=tag)
+        self.layout.append((item, s.state, fur, wear))
         y = sprites.SIZE * self.dot + self.px(1)
         why = sender.why_not(s)
         can = f"✕ {sender.WHY_NOT[why][0]}" if why else "✎ 글 넣기"
-        for text, color, size in (s.machine, FAINT, 9), (self.names[id], INK, 9), (can, FAINT, 7):
+        folder = self.names[id] if look["name"] else ""   # 이름을 지어 줘도 어느 폴더인지는 보인다
+        for text, color, size in (s.machine, FAINT, 9), (self.called(s), INK, 9), (folder, FAINT, 7), (can, FAINT, 7):
             if text:
                 y = self.canvas.bbox(write(y, text, color, size))[3]
         self.canvas.tag_bind(tag, "<Button-1>", lambda _: self.open(s))

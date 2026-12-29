@@ -19,6 +19,7 @@ import fake_node  # noqa: E402
 import helper  # noqa: E402
 import helpwindow  # noqa: E402
 import hooks  # noqa: E402
+import looks  # noqa: E402
 import register  # noqa: E402
 import remote  # noqa: E402
 import sender  # noqa: E402
@@ -245,6 +246,8 @@ class HookChangeTest(unittest.TestCase):
         self.assertEqual(text.count("\n  - "), len(hooks.EVENTS))
         hooks.on(None, "remove", self.folder, mark)
         self.assertEqual(json.loads(self.read()), HookInstallTest.MINE)
+        backups = [n for n in os.listdir(os.path.dirname(self.path)) if "backup" in n]
+        self.assertEqual(len(backups), 2)                 # 같은 1초에 해도 앞의 백업을 덮지 않는다
 
     def test_changed_after_looking_is_refused(self):
         mark, _ = hooks.on(None, "preview", self.folder)
@@ -350,6 +353,35 @@ class AppTest(unittest.TestCase):
         config.remove_node("ok")
         self.until(lambda: app.results.empty())
         self.assertEqual({c.machine for c in app.cats()}, {"long"})
+
+    def test_dress_up_stays_after_restart(self):
+        app = self.start("ok")
+        s = next(c for c in app.cats() if c.cwd.endswith("blog"))
+        window = app.dress(s)
+        window.name.insert(0, "나비")
+        window.pick("fur", "#f4efe6")
+        window.pick("wear", "bow")
+        window.save()
+        self.assertEqual(app.called(s), "나비")
+        self.assertIn(("idle", "#f4efe6", "bow"), [item[1:] for item in app.layout])
+        app.change_machine("ok", "학교", "ok@127.0.0.1")
+        self.assertFalse(window.root.winfo_exists())      # 옛 이름으로 적지 않게 닫는다
+        window = app.dress(next(c for c in app.cats() if c.cwd.endswith("blog")))
+        pictures = window.pictures
+        window.close()
+        self.assertEqual(pictures, {})
+        config.change_node("ok", "학교", "ok@127.0.0.1")
+        self.stop()                                       # 껐다가 다시 켠다
+        self.app = again = self.dotcat.App(config.load())
+        self.until(lambda: len(again.cats()) == 4)
+        self.assertIn("나비", [again.called(c) for c in again.cats()])
+
+    def test_twins_with_one_name_are_told_apart(self):
+        app = self.start("ok")
+        cats = [cat("idle", "a", "/blog"), cat("idle", "b", "/blog")]
+        app.names = sessions.folder_names(cats)
+        app.looks.choose(cats[0], name="나비", fur="", wear="")
+        self.assertEqual([app.called(c) for c in cats], ["나비 #1", "나비 #2"])
 
     def test_help_copies_the_command_as_it_is(self):
         app = self.start("ok")
@@ -807,9 +839,44 @@ class SpriteTest(unittest.TestCase):
     def test_every_frame_is_24x24(self):
         for state in sessions.ORDER:
             for frame in 0, 1:
-                rows = sprites.draw(state, frame)
-                self.assertEqual({len(rows), *map(len, rows)}, {24}, (state, frame))
-                sprites.png(state, frame, sprites.FURS[0], 1)
+                for wear in sprites.WEARS:
+                    rows = sprites.draw(state, frame, wear)
+                    self.assertEqual({len(rows), *map(len, rows)}, {24}, (state, frame, wear))
+                    sprites.png(state, frame, sprites.FURS[0], 1, wear)
+
+    def test_colors_of_plain_cats_stay(self):
+        """고르지 않은 고양이는 0.1.0과 같은 색이어야 한다."""
+        self.assertEqual([f[0] for f in sprites.FURS], ["#f0a04b", "#8d99ae", "#5b5560", "#f4efe6", "#a9744f",
+                                                        "#e9c46a", "#c58fa0", "#7fa88b"])
+
+
+class LooksTest(unittest.TestCase):
+    def setUp(self):
+        self.path = os.path.join(tempfile.mkdtemp(dir=safe.HOME), "looks.json")
+
+    def test_chosen_look_comes_back(self):
+        mine, other = cat("idle"), cat("idle", cwd="/w/other")
+        first = looks.Looks(self.path)
+        first.choose(mine, name=" 나비\n\u202e ", fur="#f4efe6", wear="scarf")
+        again = looks.Looks(self.path)
+        self.assertEqual(again.of(mine), {"name": "나비", "fur": "#f4efe6", "wear": "scarf"})
+        self.assertEqual(again.of(other), looks.PLAIN)
+        again.rename("vm", "학교")
+        self.assertEqual(looks.Looks(self.path).of(Session("학교", "2", "busy", "/w/api"))["name"], "나비")
+        again.choose(Session("학교", "2", "busy", "/w/api"), **looks.PLAIN)
+        self.assertEqual(looks.Looks(self.path).looks, {})
+
+    def test_broken_file_is_kept_aside(self):
+        for text in "{", "[]", '{"cats": [3]}', '{"cats": 1}':
+            with self.subTest(text):
+                with open(self.path, "w") as f:
+                    f.write(text)
+                found = looks.Looks(self.path)
+                self.assertEqual(found.of(cat("idle")), looks.PLAIN)
+                found.choose(cat("idle"), name="콩이", fur="없는 색", wear="없는 옷")
+                self.assertEqual(looks.Looks(self.path).of(cat("idle")), {"name": "콩이", "fur": "", "wear": ""})
+                with open(self.path + ".broken") as f:
+                    self.assertEqual(f.read(), text)
 
 
 if __name__ == "__main__":

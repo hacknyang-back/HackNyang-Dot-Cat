@@ -126,7 +126,10 @@ def save(path, new):
     backup = None
     os.makedirs(os.path.dirname(path), exist_ok=True)
     if os.path.exists(path):
-        backup = f"{path}.dot-cat-backup-{time.strftime('%Y%m%d-%H%M%S')}"
+        backup = first = f"{path}.dot-cat-backup-{time.strftime('%Y%m%d-%H%M%S')}"
+        number = 2
+        while os.path.exists(backup):  # 같은 1초에 두 번 바꿔도 앞의 백업을 덮어쓰지 않는다
+            backup, number = f"{first}-{number}", number + 1
         shutil.copy2(path, backup)
     handle, temp = tempfile.mkstemp(dir=os.path.dirname(path))
     with open(handle, "w", encoding="utf-8") as f:
