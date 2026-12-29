@@ -19,6 +19,8 @@ from ctypes import wintypes
 from tkinter import messagebox
 
 import config
+import doorbell
+import realwindow
 import sender
 import sessions
 import sprites
@@ -157,7 +159,8 @@ class App:
                                f"+{self.root.winfo_screenheight() - self.root.winfo_height()}")
         self.fit()
         self.handle = wintypes.HWND(int(self.root.wm_frame(), 16))
-        self.toaster = Toaster(int(self.root.wm_frame(), 16))
+        self.bell = doorbell.Doorbell(lambda: self.calls.put(self.come_forward), self.toast_clicked)
+        self.toaster = Toaster(int(self.root.wm_frame(), 16), self.bell.window)
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
         self.add_machine(local.get("name", "내 PC"), None, local.get("every"))
         for vm in settings.get("vms", []):
@@ -288,7 +291,33 @@ class App:
             if watcher.node:
                 watcher.node.close()
         self.toaster.close()
+        self.bell.close()
         self.root.destroy()
+
+    def come_forward(self):
+        """또 켰거나 알림 영역의 고양이를 눌렀다. 화면 밖에 있었으면 안으로 들인다."""
+        if self.root.state() != "normal":
+            self.root.deiconify()
+        self.fit()
+        self.root.lift()
+        realwindow.bring(self.handle)
+
+    def toast_clicked(self):
+        """다른 스레드에서 불린다. 누른 순간의 고양이를 기억해 화면 스레드로 넘긴다."""
+        target = self.toaster.target
+        self.calls.put(lambda: self.open_from_toast(target))
+
+    def open_from_toast(self, id):
+        s = self.trackers[id[0]].cats.get(id[1]) if id and id[0] in self.trackers else None
+        if s is None:   # 여러 마리의 소식이었거나, 그 사이에 세션이 끝났다
+            self.come_forward()
+            return
+        self.open(s)
+        window = self.windows[id].root
+        if window.state() != "normal":
+            window.deiconify()
+        window.update_idletasks()
+        realwindow.bring(wintypes.HWND(int(window.wm_frame(), 16)))
 
     # ---- 0.6초마다: 새 소식을 받고 그림을 넘긴다 ----
 
@@ -299,7 +328,7 @@ class App:
             self.root.after(TICK, self.tick)
 
     def step(self):
-        changed = False
+        changed, news = False, []
         while not self.calls.empty():
             self.calls.get()()
         while not self.results.empty():
@@ -314,8 +343,9 @@ class App:
             if error:
                 tracker.fail(error)
             else:
-                self.notify(tracker.update(found))
+                news += tracker.update(found)
             changed |= tracker.cats != before
+        self.notify(news)
         now = time.monotonic()
         for name, watcher in self.watchers.items():
             if now > watcher.due:  # PC가 자다 깼거나 읽는 스레드가 멈췄다. 옛 상태를 보여 주지 않는다
@@ -337,12 +367,17 @@ class App:
         self.remember()
 
     def notify(self, news):
+        """알림은 하나만 뜬다. 누르면 그 고양이의 창이, 여러 마리의 소식이면 냥이 창이 나온다."""
+        if not news:
+            return
         self.names = sessions.folder_names(self.cats())
-        if news:
-            self.canvas.yview_moveto(0)  # 소식이 있는 고양이는 맨 앞에 있다
-        for s in news:
-            self.toaster.show(f"{s.machine} · {self.called(s)}",
-                              sessions.LABEL[s.state] + (f" {s.detail}" if s.detail else ""))
+        self.canvas.yview_moveto(0)  # 소식이 있는 고양이는 맨 앞에 있다
+        said = [(f"{s.machine} · {self.called(s)}", sessions.LABEL[s.state] + (f" {s.detail}" if s.detail else ""))
+                for s in news]
+        if len(news) == 1:
+            self.toaster.show(*said[0], (news[0].machine, news[0].key))
+        else:
+            self.toaster.show(f"고양이 {len(news)}마리의 소식", "\n".join(f"{who} — {what}" for who, what in said))
 
     # ---- 글 넣기 ----
 
@@ -403,7 +438,7 @@ class App:
         else:
             newer = self.drafts.get(id, "")
             self.drafts[id] = words if newer in ("", words) else f"{words}\n\n{newer}"
-            self.toaster.show(f"{id[0]} · 못 넣었어요", f"{short}. {how}")
+            self.toaster.show(f"{id[0]} · 못 넣었어요", f"{short}. {how}", id)
 
     def say(self, id, color, big, small, seconds):
         self.marks[id] = color, big, small, time.monotonic() + seconds
@@ -534,6 +569,11 @@ def main():
     ctypes.WinDLL("shcore").SetProcessDpiAwareness(1)  # 고양이가 흐려지지 않게
     if config.FROZEN:  # exe는 자기 폴더의 DLL을 먼저 찾게 되어 있고 자식도 물려받는다. ssh와 claude에는 그러지 않게 한다
         ctypes.windll.kernel32.SetDllDirectoryW(None)
+    alone = doorbell.first()   # 끝날 때까지 들고 있어야 한다
+    if not alone:
+        if not doorbell.ring():
+            messagebox.showwarning("dot-cat", "이미 켜져 있는데 앞으로 가져오지 못했어요.\n작업 표시줄에서 dot-cat을 눌러 보세요.")
+        return
     try:
         brought = config.bring_old()
         settings = config.load()

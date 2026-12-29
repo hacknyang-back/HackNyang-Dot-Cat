@@ -1,4 +1,5 @@
 """python -m unittest discover tests"""
+import ctypes.wintypes
 import json
 import os
 import shutil
@@ -15,6 +16,7 @@ import answers  # noqa: E402
 import catwindow  # noqa: E402
 import config  # noqa: E402
 import demo  # noqa: E402
+import doorbell  # noqa: E402
 import fake_node  # noqa: E402
 import helper  # noqa: E402
 import helpwindow  # noqa: E402
@@ -375,6 +377,56 @@ class AppTest(unittest.TestCase):
         self.app = again = self.dotcat.App(config.load())
         self.until(lambda: len(again.cats()) == 4)
         self.assertIn("나비", [again.called(c) for c in again.cats()])
+
+    def test_second_start_calls_the_first_window(self):
+        app = self.start("ok")
+        app.root.iconify()
+        app.root.update()
+        self.assertTrue(doorbell.ring())                  # 두 번째로 켜진 프로그램이 하는 일
+        self.until(lambda: app.root.state() == "normal")
+        window = app.bell.window
+        app.quit()
+        app.quit = lambda: None
+        self.assertFalse(doorbell.user32.IsWindow(window))
+        self.assertFalse(doorbell.ring(0.3))              # 꺼진 뒤에는 들을 창이 없다
+
+    def test_only_one_per_settings_folder(self):
+        code = "import safe, config, sys, doorbell; config.DATA = sys.argv[1]; print(bool(doorbell.first()))"
+
+        def another(folder):
+            return subprocess.run([sys.executable, "-c", code, folder], cwd=safe.HERE, capture_output=True,
+                                  text=True).stdout.strip()
+        mine = doorbell.first()
+        self.assertTrue(mine)
+        self.assertEqual((another(config.DATA), another(config.DATA + "-other")), ("False", "True"))
+        doorbell.kernel.CloseHandle(ctypes.wintypes.HANDLE(mine))
+        self.assertEqual(another(config.DATA), "True")    # 끝나면 다시 켤 수 있다
+
+    def test_clicking_the_toast_opens_that_cat(self):
+        app = self.start("ok", "long")
+        shown = []
+        self.addCleanup(setattr, app.toaster, "show", app.toaster.show)
+        real = app.toaster.show
+        app.toaster.show = lambda *given: (shown.append(given), real(*given))
+        waiting, other = (next(c for c in app.cats() if c.machine == m) for m in ("ok", "long"))
+
+        def click():                                      # Windows가 알림을 눌렀다고 알려 주는 말
+            doorbell.user32.PostMessageW(app.bell.window, doorbell.TRAY, 1, doorbell.TOAST_CLICKED)
+        app.notify([waiting])
+        click()
+        self.until(lambda: app.windows)
+        self.assertEqual(list(app.windows), [(waiting.machine, waiting.key)])
+        app.notify([waiting, other])                      # 여러 마리면 어느 것인지 몰라 냥이 창만 나온다
+        app.root.iconify()
+        click()
+        self.until(lambda: app.root.state() == "normal")
+        self.assertEqual(len(app.windows), 1)
+        self.assertIn("2마리", shown[-1][0])
+        app.notify([other])
+        app.remove_machine("long")                        # 그 사이에 없어진 고양이
+        app.root.iconify()
+        click()
+        self.until(lambda: app.root.state() == "normal")
 
     def test_twins_with_one_name_are_told_apart(self):
         app = self.start("ok")
