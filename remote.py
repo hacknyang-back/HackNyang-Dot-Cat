@@ -73,9 +73,9 @@ def wait(work, limit):
 def problem(error):
     """접속이 실패한 까닭을 짧은 한국어로."""
     if isinstance(error, (asyncssh.HostKeyNotVerifiable, FileNotFoundError)):
-        return ProbeError("lost", "처음 보는 컴퓨터거나 지문이 바뀌었어요 (README의 SSH 준비)")
+        return ProbeError("lost", "처음 보는 컴퓨터거나 지문이 바뀌었어요 ([노드]에서 [연결])", setup=True)
     if isinstance(error, (asyncssh.PermissionDenied, asyncssh.KeyImportError, asyncssh.KeyEncryptionError)):
-        return ProbeError("lost", "SSH 열쇠가 맞지 않아요 (README의 SSH 준비)")
+        return ProbeError("lost", "SSH 열쇠가 맞지 않아요 ([노드]에서 [연결])", setup=True)
     if isinstance(error, asyncssh.ConfigParseError):
         return ProbeError("lost", "~/.ssh/config를 읽지 못했어요")
     if isinstance(error, asyncio.IncompleteReadError):

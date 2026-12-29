@@ -11,9 +11,8 @@ import answers
 import realwindow
 import sender
 import sessions
+from ui import ALERT, CODE_FONT, FAINT, FONT, INK, PAPER
 
-PAPER, INK, FAINT, ALERT = "#f6f1e7", "#3b3038", "#8a7f86", "#ffd166"
-FONT, CODE_FONT = "Malgun Gothic", "Consolas"
 RETRIES = 5  # 새 답이 아직 기록에 안 적혔으면 1초마다 이만큼 다시 읽는다
 
 

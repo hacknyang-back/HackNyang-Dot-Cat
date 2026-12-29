@@ -1,10 +1,12 @@
 """시험용 가짜 노드. 이 PC 안에서만 도는 진짜 SSH 서버이고, 사용자 이름에 따라 다르게 군다.
 
 DOTCAT_BASH가 있으면 bash@... 는 받은 명령을 그 bash에서 정말로 돌린다 (진짜 tmux 시험용).
+new@... 는 처음 가는 컴퓨터다. 비밀번호(PASSWORD)로 들어와 열쇠를 등록하기 전에는 열쇠로 들어올 수 없다.
 """
 import asyncio
 import json
 import os
+import shlex
 import sys
 import time
 
@@ -36,6 +38,11 @@ print("안녕")   # 한글 주석
 끝 🐱"""
 
 
+PASSWORD = "cat-1234"
+registered = set()   # new@... 에 등록된 열쇠들
+host_public = ""     # 이 서버의 공개 열쇠
+
+
 def answer(kind, turn):
     """turn번째로 물었을 때의 (세션들, 덧붙일 줄들)."""
     if kind == "ok":
@@ -58,6 +65,9 @@ def record(kind, text, **more):
 async def serve(process):
     kind, command = process.get_extra_info("username"), process.command
     out = process.stdout
+    if "authorized_keys" in command:           # 열쇠 등록 (register.py)
+        registered.add(" ".join(shlex.split(command)[-2:]))
+        return process.exit(0)
     if "while [ -n" not in command:            # 답 읽기나 글 넣기
         if kind == "noanswer":
             await asyncio.sleep(60)
@@ -109,7 +119,15 @@ class Server(asyncssh.SSHServer):
         return True
 
     def validate_public_key(self, username, key):
+        if username == "new":
+            return " ".join(key.export_public_key().decode().split()[:2]) in registered
         return username != "nokey"
+
+    def password_auth_supported(self):
+        return True
+
+    def validate_password(self, username, password):
+        return username == "new" and password == PASSWORD
 
 
 def start():
@@ -127,6 +145,26 @@ def start():
         return await asyncssh.listen("127.0.0.1", 0, server_factory=Server, server_host_keys=[host_key],
                                      process_factory=handle)
     port = remote.wait(listen(), 10).sockets[0].getsockname()[1]
-    public = host_key.export_public_key().decode()
+    global host_public
+    public = host_public = host_key.export_public_key().decode().strip()
     remote.CONNECT.update(port=port, client_keys=[my_key], config=None, agent_path=None,
                           known_hosts=f"[127.0.0.1]:{port} {public}".encode())
+
+
+def use_files(home):
+    """진짜로 쓸 때처럼 집 폴더의 파일들로 붙게 한다. home은 반드시 임시 폴더 (safe.HOME).
+
+    ssh.exe에게 줄 옵션을 돌려준다. ssh.exe는 집 폴더를 환경 변수에서 읽지 않아 따로 알려 주어야 한다.
+    """
+    folder = os.path.join(home, ".ssh")
+    os.makedirs(folder, exist_ok=True)
+    port = remote.CONNECT["port"]
+    files = {name: os.path.join(folder, name).replace("\\", "/") for name in ("config", "known_hosts", "id_ed25519")}
+    with open(files["config"], "w", encoding="utf-8", newline="\n") as f:
+        f.write(f"Host school\n  HostName 127.0.0.1\n  User new\nHost lab-server\n  HostName 127.0.0.1\n  User ok\n"
+                f"Host git-server\n  User git\nHost *\n  Port {port}\n  IdentityFile {files['id_ed25519']}\n")
+    for name in "port", "client_keys", "config":
+        remote.CONNECT.pop(name, None)
+    remote.CONNECT["known_hosts"] = files["known_hosts"]
+    return ["-F", files["config"], "-o", f"UserKnownHostsFile={files['known_hosts']}", "-o", "GlobalKnownHostsFile=NUL",
+            "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none"]

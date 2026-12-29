@@ -1,6 +1,7 @@
 """python -m unittest discover tests"""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,7 @@ import config  # noqa: E402
 import fake_node  # noqa: E402
 import helper  # noqa: E402
 import hooks  # noqa: E402
+import register  # noqa: E402
 import remote  # noqa: E402
 import sender  # noqa: E402
 import sessions  # noqa: E402
@@ -499,6 +501,123 @@ class SettingsFolderTest(unittest.TestCase):
 
     def test_free_name(self):
         self.assertEqual([config.free_name("a", t) for t in ([], ["a"], ["a", "a 2"])], ["a", "a 2", "a 3"])
+
+
+class RegisterTest(unittest.TestCase):
+    """열쇠 등록. 진짜 ssh.exe와 ssh-keygen을 임시 폴더의 파일로만 부른다."""
+
+    def setUp(self):
+        self.ssh = os.path.join(safe.HOME, ".ssh")
+        shutil.rmtree(self.ssh, ignore_errors=True)
+        kept = dict(remote.CONNECT)
+        self.addCleanup(lambda: (remote.CONNECT.clear(), remote.CONNECT.update(kept)))
+        self.addCleanup(setattr, register, "OPTIONS", [])
+        register.OPTIONS = fake_node.use_files(safe.HOME)
+        fake_node.registered.clear()
+        self.path = os.path.join(self.ssh, "id_ed25519")
+
+    def files(self):
+        found = {}
+        for name in os.listdir(self.ssh):
+            with open(os.path.join(self.ssh, name), "rb") as f:
+                found[name] = f.read()
+        return found
+
+    def test_key_is_made_only_when_there_is_none(self):
+        public, locked, made = register.key("new@127.0.0.1")
+        self.assertEqual((public.split()[0], locked, made), ("ssh-ed25519", False, True))
+        before = self.files()
+        self.assertEqual(register.key("new@127.0.0.1"), (public, False, False))
+        self.assertEqual(self.files(), before)
+
+    def test_existing_files_are_never_overwritten(self):
+        for name in "id_ed25519", "id_ed25519.pub":      # 읽지 못하는 열쇠, 또는 반쪽만 남은 열쇠
+            with self.subTest(name):
+                shutil.rmtree(self.ssh)
+                fake_node.remote.CONNECT.update(port=1, client_keys=None, config=None)
+                fake_node.use_files(safe.HOME)
+                with open(os.path.join(self.ssh, name), "w") as f:
+                    f.write("mine")
+                before = self.files()
+                with self.assertRaises(register.CannotRegister):
+                    register.key("new@127.0.0.1")
+                self.assertEqual(self.files(), before)
+
+    def test_locked_key_is_noticed(self):
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "secret", "-C", "x", "-f", self.path], check=True,
+                       stdin=subprocess.DEVNULL)
+        self.assertEqual(register.key("new@127.0.0.1")[1:], (True, False))
+
+    def test_missing_named_key_is_not_replaced(self):
+        register.OPTIONS = ["-F", "NUL", "-o", "IdentityFile=C:/no/such/key"]
+        with self.assertRaises(register.CannotRegister):
+            register.key("new@127.0.0.1")
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_connect_opens_the_terminal_only_when_needed(self):
+        opened, told = [], []
+
+        class Done:
+            code = 0
+
+            def wait(self):
+                return self.code
+
+        def terminal(address, public, startup=None):
+            opened.append(address)
+            if Done.code == 0:
+                fake_node.registered.add(" ".join(public.split()[:2]))
+                port = open(os.path.join(self.ssh, "config")).read().split("Port ")[1].split()[0]
+                with open(os.path.join(self.ssh, "known_hosts"), "w") as f:
+                    f.write(f"[127.0.0.1]:{port} {fake_node.host_public}\n")
+            return Done()
+        self.addCleanup(setattr, register, "terminal", register.terminal)
+        register.terminal = terminal
+        Done.code = 255                                   # 비밀번호가 틀렸거나 창을 닫았다
+        with self.assertRaises(register.CannotRegister):
+            register.connect("new@127.0.0.1", told.append)
+        Done.code = 0
+        self.assertEqual(register.connect("new@127.0.0.1", told.append), 1)
+        self.assertEqual(opened, ["new@127.0.0.1"] * 2)
+        self.assertEqual(register.connect("new@127.0.0.1", told.append), 1)
+        self.assertEqual(len(opened), 2)                  # 이미 되는 노드에는 터미널을 띄우지 않는다
+        with self.assertRaises(register.CannotRegister):  # 꺼진 컴퓨터에도 띄우지 않는다
+            register.connect("down@127.0.0.1", told.append)
+        self.assertEqual(len(opened), 2)
+
+    def test_only_a_key_can_reach_the_command(self):
+        for bad in "ssh-ed25519 AAAA;touch", "ssh-$(x) AAAA", "ssh-ed25519 `x`":
+            with self.assertRaises(register.CannotRegister):
+                register.terminal("new@127.0.0.1", bad)
+
+    def test_computers_in_ssh_config(self):
+        path = os.path.join(safe.HOME, "some-config")
+        with open(os.path.join(safe.HOME, "more"), "w", encoding="utf-8") as f:
+            f.write("host inner\n  user me\n")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(f'# Host no\nInclude "{os.path.join(safe.HOME, "more")}"\nHost a b *.lab !c\n  HostName 10.0.0.1\n'
+                    'Host=eq\nHost github.com\n  User git\nMatch user x\n  Port 3\nHost *\n  Port 22\nHost -oBad "sp ace"\n')
+        self.assertEqual(register.computers(path), ["inner", "a", "b", "eq"])
+        self.assertEqual(register.computers(os.path.join(safe.HOME, "없는 파일")), [])
+
+    def test_script_on_the_node(self):
+        """노드에서 돌 글을 진짜 sh로 돌려 본다. 있던 줄은 그대로이고, 두 번 해도 한 줄이다."""
+        core = subprocess.run(["git", "--exec-path"], capture_output=True, text=True).stdout.strip()
+        sh = os.path.normpath(os.path.join(core, "../../../bin/sh.exe"))   # Git for Windows에 들어 있는 것
+        self.assertTrue(os.path.exists(sh), sh)
+        home = tempfile.mkdtemp(dir=safe.HOME)
+        file = os.path.join(home, ".ssh", "authorized_keys")
+
+        def run():
+            subprocess.run([sh, "-c", register.REMOTE, "dot-cat", "ssh-ed25519", "AAAA+/="], check=True,
+                           env=dict(os.environ, HOME=home.replace("\\", "/")))
+            with open(file, newline="") as f:
+                return f.read()
+        self.assertEqual(run(), "ssh-ed25519 AAAA+/= dot-cat\n")
+        self.assertEqual(run(), "ssh-ed25519 AAAA+/= dot-cat\n")
+        with open(file, "w", newline="") as f:
+            f.write("ssh-rsa BBBB 줄바꿈이 없는 끝")
+        self.assertEqual(run(), "ssh-rsa BBBB 줄바꿈이 없는 끝\nssh-ed25519 AAAA+/= dot-cat\n")
 
 
 class HelperTest(unittest.TestCase):

@@ -22,13 +22,13 @@ import sender
 import sessions
 import sprites
 from catwindow import CatWindow
+from nodewindow import NodeWindow
 from toast import Toaster
+from ui import FAINT, FONT, INK, PAPER
 
 TICK = 600                       # 밀리초. 그림 두 장을 번갈아 보이는 간격
-PAPER, INK, FAINT = "#f6f1e7", "#3b3038", "#8a7f86"
 BUBBLE = {"waiting": "#ffd166", "done": "#b7e4c7", "stopped": "#f4b6b0"}  # 말풍선을 띄우는 상태와 색
 GOOD, BAD = BUBBLE["done"], BUBBLE["stopped"]
-FONT = "Malgun Gothic"
 EVERY = 2                        # 초. 상태를 읽는 간격
 REST = 10                        # 초. 계속 닿지 않는 컴퓨터를 두드리는 간격
 SEND_WAIT = 12                   # 초. 보낸 뒤 일하기 시작하는 것을 이만큼 기다려 본다
@@ -90,6 +90,7 @@ class App:
         self.cell_w = self.px(112)
         self.images, self.frame, self.layout, self.names = {}, 0, None, {}
         self.windows = {}      # (컴퓨터, key) -> 열린 CatWindow
+        self.others = {}       # 하나씩만 여는 창들: 이름 -> 창
         self.drafts = {}       # (컴퓨터, key) -> 쓰다 만 글. 메모리에만 둔다
         self.sending = {}      # (컴퓨터, key) -> 보내는 중인 글. 확인하는 동안은 (보내기 전 worked, 그만 볼 때, 글)
         self.marks = {}        # (컴퓨터, key) -> 고양이가 잠깐 할 말: (색, 큰 말, 작은 말, 그만할 때)
@@ -108,7 +109,7 @@ class App:
         self.summary = tk.Label(bar, bg=PAPER, fg=FAINT, font=(FONT, 9), anchor="w", text="고양이를 부르는 중…")
         tk.Checkbutton(bar, text="항상 위", variable=self.top, command=self.apply_top, bg=PAPER, fg=INK,
                        activebackground=PAPER, font=(FONT, 9)).pack(side="right")
-        tk.Button(bar, text="+ 노드", font=(FONT, 8), command=lambda: NodeForm(self)).pack(side="right")
+        tk.Button(bar, text="노드", font=(FONT, 8), command=self.open_nodes).pack(side="right")
         self.summary.pack(side="left", padx=6)      # 단추 뒤에 놓아야 창이 좁을 때 단추가 아니라 이 글이 잘린다
         self.shelf = tk.Frame(self.root, bg=PAPER)  # 고양이가 앉는 자리
         self.shelf.pack(fill="both", expand=True)
@@ -135,14 +136,18 @@ class App:
         self.handle = wintypes.HWND(int(self.root.wm_frame(), 16))
         self.toaster = Toaster(int(self.root.wm_frame(), 16))
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
-        self.add_machine(local.get("name", "내 PC"), None, local.get("every", EVERY))
+        self.add_machine(local.get("name", "내 PC"), None, local.get("every"))
         for vm in settings.get("vms", []):
-            self.add_machine(vm["name"], vm["ssh"], vm.get("every", EVERY))
+            self.add_machine(vm["name"], vm["ssh"], vm.get("every"))
         self.tick()
 
-    def add_machine(self, name, address, every=EVERY):
+    def nodes(self):
+        """이 PC가 아닌 컴퓨터들."""
+        return [{"name": name, "ssh": w.address} for name, w in self.watchers.items() if w.address]
+
+    def add_machine(self, name, address, every=None):
         self.trackers[name] = sessions.Tracker(name)
-        self.watchers[name] = Watcher(name, address, every, self.results, self.nudge)
+        self.watchers[name] = Watcher(name, address, every or EVERY, self.results, self.nudge)
         self.watchers[name].start()
 
     def nudge(self):
@@ -426,69 +431,20 @@ class App:
             self.windows[id] = CatWindow(self, s)
         self.redraw()
 
+    def open_once(self, name, make):
+        """하나만 여는 창. 이미 열려 있으면 앞으로 가져온다."""
+        if name in self.others and self.others[name].root.winfo_exists():
+            self.others[name].root.lift()
+        else:
+            self.others[name] = make()
+        return self.others[name]
+
+    def open_nodes(self):
+        return self.open_once("nodes", lambda: NodeWindow(self))
+
     def seen(self, id):
         self.trackers[id[0]].seen(id[1])
         self.redraw()
-
-
-class NodeForm:
-    """노드 더하기. 접속이 되는 것을 확인한 뒤에만 config.json에 적는다. 비밀번호는 묻지 않는다."""
-
-    def __init__(self, app):
-        self.app = app
-        self.root = tk.Toplevel(app.root, bg=PAPER, padx=10, pady=8)
-        self.root.title("노드 더하기")
-        left, top, _, _ = app.work_area()
-        x, y = max(left, app.root.winfo_x() - app.px(320)), max(top, app.root.winfo_y())
-        self.root.geometry(f"+{x}+{y}")
-        self.fields = []
-        for text in "이름 (고양이 아래에 보여요)", "주소 (사용자이름@192.168.0.10)":
-            tk.Label(self.root, text=text, bg=PAPER, fg=INK, font=(FONT, 9), anchor="w").pack(fill="x")
-            field = tk.Entry(self.root, font=(FONT, 10), width=30)
-            field.pack(fill="x", pady=(0, 6))
-            self.fields.append(field)
-        self.button = tk.Button(self.root, text="접속을 확인하고 더하기", font=(FONT, 9), command=self.start)
-        self.button.pack(anchor="w")
-        self.note = tk.Label(self.root, bg=PAPER, fg=INK, font=(FONT, 9), anchor="w", justify="left",
-                             wraplength=app.px(290))
-        self.note.pack(fill="x")
-        self.fields[0].focus_set()
-
-    def start(self):
-        name, address = (field.get().strip() for field in self.fields)
-        try:
-            taken = [{"name": n, "ssh": "taken"} for n in self.app.watchers]
-            config.check({"local": {"name": " (이 PC) "}, "vms": [*taken, {"name": name, "ssh": address}]})
-        except config.ConfigError as error:
-            self.note.config(text=str(error).replace(f"{len(taken) + 1}번째 노드의 ", ""))
-            return
-        self.button.config(state="disabled")
-        self.note.config(text="접속해 보는 중…")
-        threading.Thread(target=self.try_node, args=(name, address), daemon=True).start()
-
-    def try_node(self, name, address):
-        try:
-            import remote
-            node = remote.Node(name, address)
-            count, why = len(node.ask()), ""
-            node.close()
-        except ImportError:
-            count, why = 0, "asyncssh를 깔아야 해요 (README)"
-        except sessions.ProbeError as error:
-            count, why = 0, error.detail
-        self.app.calls.put(lambda: self.finish(name, address, count, why))
-
-    def finish(self, name, address, count, why):
-        if not why:
-            try:
-                config.add_node(name, address)
-            except (config.ConfigError, OSError) as error:
-                why = f"config.json에 적지 못했어요: {error}"
-        if not why:
-            self.app.add_machine(name, address)
-        if self.root.winfo_exists():
-            self.button.config(state="normal")
-            self.note.config(text=f"더하지 않았어요 — {why}" if why else f"더했어요. 지금 세션이 {count}개 있어요.")
 
 
 def main():

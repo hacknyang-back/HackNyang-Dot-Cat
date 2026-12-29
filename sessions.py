@@ -45,11 +45,11 @@ class Session:
 
 
 class ProbeError(Exception):
-    """상태를 읽지 못했다. state는 "unknown"이나 "lost"."""
+    """상태를 읽지 못했다. state는 "unknown"이나 "lost". setup이면 SSH 열쇠를 등록하면 풀릴 수 있다."""
 
-    def __init__(self, state, detail):
+    def __init__(self, state, detail, setup=False):
         super().__init__(detail)
-        self.state, self.detail = state, detail
+        self.state, self.detail, self.setup = state, detail, setup
 
 
 kernel = ctypes.WinDLL("kernel32", use_last_error=True)
