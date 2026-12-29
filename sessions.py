@@ -180,6 +180,11 @@ class Tracker:
         self.began = {}          # key -> 이번 일을 시작한 것을 본 때(이 PC의 시계). 옛 답을 가려낼 때 쓴다
         self.worked = Counter()  # key -> 일하기 시작한 것을 본 횟수. 보낸 글로 일을 시작했는지 볼 때 쓴다
 
+    def rename(self, machine):
+        """이름만 바뀐다. 알던 상태와 아직 못 본 "다 했어요"는 그대로다."""
+        self.machine = machine
+        self.cats = {k: replace(s, machine=machine) for k, s in self.cats.items()}
+
     def update(self, sessions):
         """새로 읽은 목록을 받는다. 지금 알려야 할 세션들을 돌려준다."""
         before, self.cats = self.cats, {}

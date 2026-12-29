@@ -1,9 +1,10 @@
 """[노드] 창: 노드를 더하고, 고치고, 지운다. 접속이 되는 것을 본 뒤에만 설정에 적는다. 비밀번호는 묻지 않는다."""
 import re
 import threading
-from tkinter import filedialog
+from tkinter import filedialog, messagebox
 
 import config
+import hooks
 import register
 import ui
 from ui import FAINT
@@ -53,6 +54,7 @@ class NodeWindow:
         ui.label(self.body, "지금 보는 컴퓨터", bold=True)
         for name, watcher in self.app.watchers.items():
             bar = ui.row(self.body, pady=0)
+            self.buttons.append(ui.button(bar, "고치기", lambda n=name: self.show_one(n), "right", 8))
             ui.label(bar, f"{name}   {watcher.address or '(이 PC)'}", side="left", wrap=self.wide - self.app.px(60))
         bar = ui.row(self.body)
         self.buttons.append(ui.button(bar, "전에 쓰던 config.json 가져오기", self.bring, size=8))
@@ -124,6 +126,143 @@ class NodeWindow:
             else:
                 done(count)
         threading.Thread(target=run, daemon=True).start()
+
+    # ---- 고치기 ----
+
+    def show_one(self, name, said=""):
+        self.fresh()
+        watcher = self.app.watchers[name]
+        bar = ui.row(self.body)
+        self.buttons.append(ui.button(bar, "◀ 목록", self.show_list, size=8))
+        ui.label(bar, name, bold=True, side="left")
+        ui.label(self.body, "이름", 8, FAINT)
+        self.name = ui.field(self.body, name)
+        self.name.pack(fill="x")
+        self.address = None
+        if watcher.address:
+            ui.label(self.body, "주소", 8, FAINT)
+            self.address = ui.field(self.body, watcher.address)
+            self.address.pack(fill="x")
+        bar = ui.row(self.body)
+        self.buttons.append(ui.button(bar, "저장", lambda: self.save(name)))
+        if watcher.address:
+            self.buttons.append(ui.button(bar, "연결", lambda: self.again(name)))
+            self.buttons.append(ui.button(bar, "지우기", lambda: self.remove(name), "right"))
+        ui.line(self.body, self.app)
+        ui.label(self.body, "훅", bold=True)
+        ui.label(self.body, "넣으면 답이 끝난 때를 정확히 알아요. 뒤에서 서버가 돌고 있어도 \"다 했어요\"가 떠요. "
+                 "먼저 무엇이 바뀌는지 보여 주고, 그다음에 바꿔요.", 8, FAINT, wrap=self.wide)
+        bar = ui.row(self.body)
+        self.buttons.append(ui.button(bar, "훅 넣기…", lambda: self.hook(name, "install")))
+        self.buttons.append(ui.button(bar, "훅 빼기…", lambda: self.hook(name, "remove")))
+        self.plan = ui.row(self.body)
+        self.note.config(text=said)
+        ui.keep_inside(self.app, self.root)
+
+    def save(self, old):
+        watcher = self.app.watchers[old]
+        name, address = self.name.get().strip(), self.address.get().strip() if self.address else None
+        if (name, address) == (old, watcher.address):
+            self.tell("바뀐 것이 없어요.")
+            return
+        others = [{"name": n, "ssh": "taken"} for n in self.app.watchers if n != old]
+        try:
+            config.check({"local": {"name": name}, "vms": others})
+        except config.ConfigError as error:
+            self.tell(str(error))
+            return
+        if address != watcher.address:
+            problem = self.wrong(address)
+            if problem:
+                self.tell(problem)
+                return
+            self.work(address, lambda _: self.changed(old, name, address), "바꾸지 않았어요")
+        else:
+            self.changed(old, name, address)
+
+    def changed(self, old, name, address):
+        if old not in self.app.watchers:
+            return
+        if self.app.sending_to(old):
+            self.tell("바꾸지 않았어요 — 그 컴퓨터에 글을 보내는 중이에요. 끝난 뒤에 다시 누르세요.")
+            return
+        try:
+            config.change_node(old, name, address)
+        except (config.ConfigError, OSError, StopIteration) as error:
+            self.tell(f"바꾸지 않았어요 — 설정에 적지 못했어요: {error}")
+            return
+        self.app.change_machine(old, name, address)
+        if self.root.winfo_exists():
+            self.show_one(name, "바꿨어요.")
+
+    def again(self, name):
+        address = self.app.watchers[name].address
+        self.work(address, lambda count: self.tell(f"연결돼요. 지금 세션이 {count}개 있어요."), "연결하지 못했어요")
+
+    def remove(self, name):
+        if self.app.sending_to(name):
+            self.tell("그 컴퓨터에 글을 보내는 중이에요. 끝난 뒤에 다시 누르세요.")
+            return
+        if not messagebox.askyesno("dot-cat", f"{name}을(를) 냥이 창에서 지울까요?\n\n그 컴퓨터의 세션과 파일은 그대로예요. "
+                                   "넣어 둔 훅과 SSH 열쇠도 남아요. 훅은 지우기 전에 [훅 빼기…]로 빼세요.\n"
+                                   "이 노드의 답 창에 쓰던 글은 사라져요.", parent=self.root):
+            return
+        try:
+            config.remove_node(name)
+        except (config.ConfigError, OSError) as error:
+            self.tell(f"지우지 않았어요 — 설정에 적지 못했어요: {error}")
+            return
+        self.app.remove_machine(name)
+        self.show_list(f"지웠어요: {name}")
+
+    # ---- 훅 ----
+
+    def hook(self, name, action, expect=None):
+        """expect가 없으면 무엇이 바뀌는지만 보여 주고, 있으면 정말 바꾼다."""
+        if self.busy:
+            return
+        self.busy = True
+        self.lock("disabled")
+        self.clear_plan()
+        self.tell("바꾸는 중…" if expect else "무엇이 바뀌는지 보는 중…")
+        node, calls = self.app.watchers[name].node, self.app.calls
+        step = action if expect else {"install": "preview", "remove": "preview-remove"}[action]
+
+        def run():
+            try:
+                done, why = hooks.on(node, step, expect=expect), ""
+            except hooks.HookError as error:
+                done, why = None, str(error)
+            except Exception as error:
+                done, why = None, f"모르는 오류가 났어요 ({type(error).__name__})"
+            calls.put(lambda: finish(done, why))
+
+        def finish(done, why):
+            self.busy = False
+            if not self.root.winfo_exists():
+                return
+            self.lock("normal")
+            if why:
+                self.tell(f"안 됐어요 — {why}")
+            elif expect:
+                self.tell(done + ("\n다음에 넣는 글부터 기록돼요. Claude를 다시 켤 필요는 없어요." if action == "install" else ""))
+            else:
+                self.tell("")
+                self.show_plan(name, action, *done)
+        threading.Thread(target=run, daemon=True).start()
+
+    def clear_plan(self):
+        for child in self.plan.winfo_children():
+            child.destroy()
+
+    def show_plan(self, name, action, mark, text):
+        self.clear_plan()
+        ui.label(self.plan, f"{name}에서 이렇게 바뀌어요", bold=True)
+        ui.label(self.plan, text, 8, wrap=self.wide)
+        bar = ui.row(self.plan)
+        self.buttons.append(ui.button(bar, "이대로 바꾸기", lambda: self.hook(name, action, mark)))
+        self.buttons.append(ui.button(bar, "그만두기", self.clear_plan))
+        ui.keep_inside(self.app, self.root)
 
     def lock(self, state):
         for button in self.buttons:

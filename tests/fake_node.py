@@ -1,12 +1,14 @@
 """시험용 가짜 노드. 이 PC 안에서만 도는 진짜 SSH 서버이고, 사용자 이름에 따라 다르게 군다.
 
 DOTCAT_BASH가 있으면 bash@... 는 받은 명령을 그 bash에서 정말로 돌린다 (진짜 tmux 시험용).
+py@... 는 훅을 넣으라는 말을 이 PC의 python으로 돌린다 (집 폴더는 safe.py의 임시 폴더).
 new@... 는 처음 가는 컴퓨터다. 비밀번호(PASSWORD)로 들어와 열쇠를 등록하기 전에는 열쇠로 들어올 수 없다.
 """
 import asyncio
 import json
 import os
 import shlex
+import shutil
 import sys
 import time
 
@@ -71,6 +73,13 @@ async def serve(process):
     if "while [ -n" not in command:            # 답 읽기나 글 넣기
         if kind == "noanswer":
             await asyncio.sleep(60)
+        if kind == "py":
+            child = await asyncio.create_subprocess_exec(
+                sys.executable, "-X", "utf8", "-", *shlex.split(command)[4:], stdin=-1, stdout=-1,
+                stderr=asyncio.subprocess.STDOUT, env=dict(os.environ, PATH=os.path.dirname(shutil.which("git"))))
+            said, _ = await child.communicate((await process.stdin.read()).encode("utf-8"))
+            out.write(said.decode("utf-8") + ("=== no\n" if child.returncode else "=== ok\n"))
+            return process.exit(0)
         if ".claude/projects" in command:
             out.write(f"=== dot-cat\n{time.time()}\n\n" + record("user", "물음") + "\n" +
                       record("assistant", SAMPLE, id="m1", stop_reason="end_turn") + "\n=== end\n")

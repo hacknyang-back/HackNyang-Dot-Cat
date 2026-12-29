@@ -14,6 +14,7 @@ import safe  # noqa: E402  반드시 맨 먼저. 진짜 집 폴더를 가린다
 import answers  # noqa: E402
 import catwindow  # noqa: E402
 import config  # noqa: E402
+import demo  # noqa: E402
 import fake_node  # noqa: E402
 import helper  # noqa: E402
 import hooks  # noqa: E402
@@ -205,6 +206,161 @@ class HookInstallTest(unittest.TestCase):
 
     def test_old_version_gets_no_unknown_hook(self):
         self.assertNotIn("Interrupt", hooks.with_ours({}, (2, 1, 300))["hooks"])
+
+
+class HookChangeTest(unittest.TestCase):
+    """단추로 넣고 뺄 때: 먼저 보여 준 것만, 그대로 바꾼다. 임시 폴더의 설정으로만 한다."""
+
+    def setUp(self):
+        self.folder = tempfile.mkdtemp(dir=safe.HOME)
+        self.path = os.path.join(self.folder, ".claude", "settings.json")
+        os.mkdir(os.path.dirname(self.path))
+        self.write(json.dumps(HookInstallTest.MINE))
+        self.addCleanup(setattr, hooks, "claude_version", hooks.claude_version)
+        hooks.claude_version = lambda: (2, 1, 358)
+
+    def write(self, text):
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def read(self):
+        with open(self.path, encoding="utf-8") as f:
+            return f.read()
+
+    def test_look_then_change_then_undo(self):
+        before = self.read()
+        mark, text = hooks.on(None, "preview", self.folder)
+        self.assertEqual((self.read(), os.listdir(os.path.dirname(self.path))), (before, ["settings.json"]))
+        for event in hooks.EVENTS:
+            self.assertIn(f"+ {event}", text)
+        self.assertIn("다른 훅 2개", text)
+        self.assertNotIn("opus", text)                    # 남의 설정 내용은 보여 주지 않는다
+        said = hooks.on(None, "install", self.folder, mark)
+        self.assertEqual(json.loads(self.read()), hooks.with_ours(HookInstallTest.MINE, (2, 1, 358)))
+        with open(said.partition("원래 설정: ")[2], encoding="utf-8") as f:
+            self.assertEqual(f.read(), before)
+        self.assertIn("이미 들어 있어요", hooks.on(None, "preview", self.folder)[1])
+        mark, text = hooks.on(None, "preview-remove", self.folder)
+        self.assertEqual(text.count("\n  - "), len(hooks.EVENTS))
+        hooks.on(None, "remove", self.folder, mark)
+        self.assertEqual(json.loads(self.read()), HookInstallTest.MINE)
+
+    def test_changed_after_looking_is_refused(self):
+        mark, _ = hooks.on(None, "preview", self.folder)
+        self.write('{"model": "new"}')
+        with self.assertRaises(hooks.HookError):
+            hooks.on(None, "install", self.folder, mark)
+        self.assertEqual(self.read(), '{"model": "new"}')
+
+    def test_unknown_shape_is_left_alone(self):
+        for text in "{", "[]", '{"hooks": []}', '{"hooks": {"Stop": [3]}}', '{"hooks": {"Stop": [{"hooks": ["x"]}]}}':
+            with self.subTest(text):
+                self.write(text)
+                for action in "preview", "install", "remove":
+                    with self.assertRaises(hooks.HookError):
+                        hooks.on(None, action, self.folder)
+                self.assertEqual(self.read(), text)
+
+    def test_through_ssh(self):
+        """이 파일을 SSH로 보내 그쪽 python에서 돌린다."""
+        node = remote.Node("vm", "py@127.0.0.1")
+        self.addCleanup(node.close)
+        mark, text = hooks.on(node, "preview", self.folder)
+        self.assertIn("+ Stop: 답이 끝날 때", text)
+        with self.assertRaises(hooks.HookError) as caught:
+            hooks.on(node, "install", self.folder, "다른 지문")
+        self.assertIn("아무것도 고치지 않았어요", str(caught.exception))
+        self.assertIn("고쳤어요", hooks.on(node, "install", self.folder, mark))
+        self.assertEqual(len(hooks.ours(json.loads(self.read()))[0]), 4)   # 거기서는 버전을 몰라 기본 훅 넷만
+        for kind in "down", "noanswer":
+            other = remote.Node("vm", f"{kind}@127.0.0.1")
+            self.addCleanup(other.close)
+            self.addCleanup(setattr, remote, "TIMEOUT", remote.TIMEOUT)
+            remote.TIMEOUT = 2
+            with self.assertRaises(hooks.HookError):
+                hooks.on(other, "install", self.folder)
+
+
+class AppTest(unittest.TestCase):
+    """창을 진짜로 띄워 가짜 노드에 붙인다. 이 PC의 세션은 없는 것으로 한다."""
+
+    def setUp(self):
+        shutil.rmtree(config.DATA, ignore_errors=True)
+        self.addCleanup(setattr, sessions, "ask_here", sessions.ask_here)
+        sessions.ask_here = lambda machine: []
+        self.dotcat = demo.load_app()
+
+    def start(self, *kinds):
+        vms = [{"name": kind, "ssh": f"{kind}@127.0.0.1", "every": 1} for kind in kinds]
+        config.save(config.CONFIG, {"vms": vms})
+        self.app = self.dotcat.App(config.load())
+        self.addCleanup(self.stop)
+        self.until(lambda: all(self.app.trackers[k].cats for k in kinds))
+        return self.app
+
+    def stop(self):
+        for timer in self.app.root.tk.splitlist(self.app.root.tk.call("after", "info")):
+            self.app.root.after_cancel(timer)
+        self.app.quit()
+
+    def until(self, true, seconds=15):
+        limit = time.monotonic() + seconds
+        while not true():
+            self.assertLess(time.monotonic(), limit, "기다려도 되지 않았다")
+            self.app.root.update()
+            time.sleep(0.02)
+
+    def test_rename_keeps_what_we_know(self):
+        app = self.start("hook")
+        self.until(lambda: any(c.state == "done" for c in app.cats()))
+        s = app.cats()[0]
+        app.open(s)
+        app.windows[s.machine, s.key].text.insert("1.0", "쓰던 글")
+        app.trackers["hook"].done.add(s.key)
+        app.trackers["hook"].cats[s.key] = s              # 아직 안 본 "다 했어요"
+        window = app.open_nodes()
+        window.show_one("hook")
+        window.name.delete(0, "end")
+        window.name.insert(0, "학교")
+        window.save("hook")
+        self.assertEqual(config.load()["vms"], [{"name": "학교", "ssh": "hook@127.0.0.1", "every": 1}])
+        self.assertEqual([(c.machine, c.state) for c in app.cats()], [("학교", "done")])
+        self.assertEqual(app.drafts, {("학교", s.key): "쓰던 글"})
+        time.sleep(1.5)
+        self.until(lambda: app.results.empty())
+        self.assertEqual([(c.machine, c.state) for c in app.cats()], [("학교", "done")])
+        self.assertEqual(list(app.watchers), ["내 PC", "학교"])
+
+    def test_change_address_and_remove(self):
+        app = self.start("ok", "long")
+        window = app.open_nodes()
+        window.show_one("ok")
+        window.address.delete(0, "end")
+        window.address.insert(0, "down@127.0.0.1")       # 닿지 않는 주소로는 바꾸지 않는다
+        window.save("ok")
+        self.until(lambda: "바꾸지 않았어요" in window.note["text"])
+        self.assertEqual(config.load()["vms"][0]["ssh"], "ok@127.0.0.1")
+        window.address.delete(0, "end")
+        window.address.insert(0, "crowd@127.0.0.1")
+        window.save("ok")
+        self.until(lambda: len(app.trackers["ok"].cats) == 12)
+        self.assertEqual(config.load()["vms"][0], {"name": "ok", "ssh": "crowd@127.0.0.1", "every": 1})
+        app.remove_machine("ok")
+        config.remove_node("ok")
+        self.until(lambda: app.results.empty())
+        self.assertEqual({c.machine for c in app.cats()}, {"long"})
+
+    def test_add_by_one_line(self):
+        app = self.start("ok")
+        window = app.open_nodes()
+        for bad in "", "student", "a b@c", "u@h:22", "ok@127.0.0.1", "-oProxyCommand=x@h":
+            window.add(bad)
+            self.assertFalse(window.busy, bad)
+            self.assertTrue(window.note["text"], bad)
+        window.add("hook@127.0.0.1")
+        self.until(lambda: "127.0.0.1" in app.watchers)
+        self.assertEqual(config.load()["vms"][1], {"name": "127.0.0.1", "ssh": "hook@127.0.0.1"})
+        self.assertIn("더했어요", window.note["text"])
 
 
 class ParseTest(unittest.TestCase):
@@ -567,7 +723,7 @@ class RegisterTest(unittest.TestCase):
             opened.append(address)
             if Done.code == 0:
                 fake_node.registered.add(" ".join(public.split()[:2]))
-                port = open(os.path.join(self.ssh, "config")).read().split("Port ")[1].split()[0]
+                port = self.files()["config"].decode().split("Port ")[1].split()[0]
                 with open(os.path.join(self.ssh, "known_hosts"), "w") as f:
                     f.write(f"[127.0.0.1]:{port} {fake_node.host_public}\n")
             return Done()

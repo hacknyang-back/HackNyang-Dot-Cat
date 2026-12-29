@@ -44,6 +44,7 @@ class Watcher(threading.Thread):
         super().__init__(daemon=True)
         self.machine, self.address, self.every, self.results, self.nudge = name, address, every, results, nudge
         self.node = None                     # SSH 접속. 이 PC면 None
+        self.stopped = False
         self.wake = threading.Event()
         self.due = time.monotonic() + 60     # 이때까지 소식이 없으면 보이는 상태를 믿을 수 없다
         if address:
@@ -53,28 +54,44 @@ class Watcher(threading.Thread):
             except ImportError:
                 pass
 
+        self.source = self.node or (Missing() if address else sessions.Here(name))
+
+    def rename(self, name):
+        self.machine = self.source.machine = name
+        self.source.last = None              # 옛 이름으로 읽어 둔 것은 버린다
+
+    def stop(self):
+        """이 컴퓨터를 그만 본다. 이미 읽는 중이던 결과는 화면 쪽에서 버린다."""
+        self.stopped = True
+        self.wake.set()
+        if self.node:
+            self.node.close()
+
     def run(self):
-        source = self.node or (Missing() if self.address else sessions.Here(self.machine))
         failures = 0
-        while True:
+        while not self.stopped:
             self.wake.clear()
             try:
-                self.results.put((self.machine, source.ask(), None))
+                self.results.put((self, self.source.ask(), None))
                 failures = 0
             except Exception as error:       # 모르는 오류로 스레드가 죽으면 옛 상태가 영영 남는다
                 if not isinstance(error, sessions.ProbeError):
                     error = sessions.ProbeError("unknown", f"냥이 안에서 오류가 났어요 ({type(error).__name__})")
-                self.results.put((self.machine, None, error))
+                self.results.put((self, None, error))
                 failures += 1
             self.nudge()
             # 한 번 끊긴 것은 곧 다시 잇고, 계속 안 되는 컴퓨터는 자꾸 두드리지 않는다.
             pause = REST if failures > 1 else self.every
             self.due = time.monotonic() + pause + sessions.TIMEOUT + 5
-            self.wake.wait(pause)
+            if not self.stopped:
+                self.wake.wait(pause)
+        if self.node:
+            self.node.close()                # 멈추라고 한 뒤에 다시 이었을 수 있다
 
 
 class Missing:
     """asyncssh가 없을 때 노드의 자리를 지킨다."""
+    machine = last = None
 
     def ask(self):
         raise sessions.ProbeError("unknown", "asyncssh를 깔아야 해요 (README)")
@@ -149,6 +166,39 @@ class App:
         self.trackers[name] = sessions.Tracker(name)
         self.watchers[name] = Watcher(name, address, every or EVERY, self.results, self.nudge)
         self.watchers[name].start()
+
+    def sending_to(self, name):
+        return any(id[0] == name for id in self.sending)
+
+    def close_windows(self, name):
+        for id in [id for id in self.windows if id[0] == name]:
+            self.windows[id].close()
+
+    def change_machine(self, old, name, address):
+        """이름이나 주소를 바꾼다. 답 창은 닫지만 쓰던 글과 알던 상태는 남는다."""
+        self.close_windows(old)
+        self.drafts = {((name, id[1]) if id[0] == old else id): text for id, text in self.drafts.items()}
+        self.marks = {((name, id[1]) if id[0] == old else id): mark for id, mark in self.marks.items()}
+        self.trackers = {(name if n == old else n): t for n, t in self.trackers.items()}
+        self.watchers = {(name if n == old else n): w for n, w in self.watchers.items()}
+        self.trackers[name].rename(name)
+        watcher = self.watchers[name]
+        if address != watcher.address:
+            watcher.stop()
+            self.watchers[name] = Watcher(name, address, watcher.every, self.results, self.nudge)
+            self.watchers[name].start()
+        else:
+            watcher.rename(name)
+        self.redraw()
+
+    def remove_machine(self, name):
+        self.close_windows(name)
+        self.watchers.pop(name).stop()
+        del self.trackers[name]
+        for memory in self.drafts, self.marks:
+            for id in [id for id in memory if id[0] == name]:
+                del memory[id]
+        self.redraw()
 
     def nudge(self):
         """창을 깨운다. 다른 스레드에서 불러도 된다.
@@ -243,8 +293,14 @@ class App:
         while not self.calls.empty():
             self.calls.get()()
         while not self.results.empty():
-            machine, found, error = self.results.get()
-            tracker, before = self.trackers[machine], self.trackers[machine].cats
+            watcher, found, error = self.results.get()
+            if self.watchers.get(watcher.machine) is not watcher:
+                continue  # 그 사이에 지웠거나 주소를 바꿨다
+            if found and any(c.machine != watcher.machine for c in found):
+                watcher.source.last = None
+                continue  # 이름을 바꾸기 전에 읽은 것이다
+            tracker = self.trackers[watcher.machine]
+            before = tracker.cats
             if error:
                 tracker.fail(error)
             else:
