@@ -52,6 +52,8 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 tests/node_check.py
+      - name: 그룹이 다른 셸에서 켠 claude (진짜 tmux와 sshd)
+        run: python3 tests/tmux_check.py
 
   release:
     if: github.ref_type == 'tag'

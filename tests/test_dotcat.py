@@ -562,6 +562,41 @@ class ParseTest(unittest.TestCase):
             self.assertEqual(caught.exception.state, "unknown")
 
 
+class UncheckedTest(unittest.TestCase):
+    """노드가 "모르겠다"고 하면 "tmux 밖"이라고 하지 않는다."""
+
+    def test_unchecked_is_not_outside_tmux(self):
+        text = json.dumps([dict(pid=1, cwd="/a", status="idle"), dict(pid=2, cwd="/b", status="idle")])
+        found = sessions.parse("vm", text, 0, "unchecked 1\nno-tmux 2\n")
+        self.assertEqual([sender.why_not(s) for s in found], ["unchecked", "no-tmux"])
+        short, how = sender.WHY_NOT["unchecked"]
+        self.assertEqual(short, "확인하지 못했어요")
+        self.assertNotIn("밖", short + how)
+
+    def test_the_node_may_answer_unchecked_while_sending(self):
+        class Node:
+            def run(self, script, *args, data=b""):
+                return "NO unchecked\n"
+        self.assertEqual(sender.send(Node(), 1, "안녕"), "unchecked")
+
+    def test_real_window_button_does_not_say_outside(self):
+        said = []
+
+        class Window:
+            node = object()
+            note = type("Note", (), {"config": lambda self, text: said.append(text)})()
+
+            def session(self):
+                return Session("vm", "1", "idle", "/a", 1, block="unchecked")
+        opened = []
+        self.addCleanup(setattr, realwindow, "open_tmux", realwindow.open_tmux)
+        realwindow.open_tmux = lambda *a: opened.append(a)
+        catwindow.CatWindow.open_real(Window())
+        self.assertEqual(opened, [])
+        self.assertIn("확인하지 못", said[0])
+        self.assertNotIn("밖", said[0])
+
+
 class NamesTest(unittest.TestCase):
     def test_same_folder_names(self):
         cats = [cat("idle", "a", "/work/api"), cat("idle", "b", "/lab/api"), cat("idle", "c", "/blog"),
