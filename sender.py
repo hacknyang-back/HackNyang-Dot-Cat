@@ -50,9 +50,12 @@ alone() {
         [ "$other" != "$pid" ] || continue
         if keys=$(readlink "/proc/$other/fd/0"); then
             [ "$keys" != "/dev/$tty" ] || echo editor
+        elif readlink "/proc/$other/cwd" >/dev/null; then
+            :   # 들여다볼 수 있는데 fd/0이 없다: 닫았거나 막 끝나는 중이다. 키보드를 쥔 것이 아니다
         elif grep -qa claude-prompt- "/proc/$other/cmdline" 2>/dev/null; then
             echo editor
-        elif [ -d "/proc/$other" ]; then   # 그새 끝난 것은 아니다
+        else
+            case "$(ps -o stat= -p "$other" </dev/null)" in ""|Z*) continue ;; esac   # 그새 끝났다
             case "$name" in
                 node*|npm*|npx*|MainThread|python*|uv|uvx|bun|deno|docker*|claude|sh|bash|dash) ;;
                 sudo|su|sg|newgrp|doas) ;;   # 다른 사용자로 claude를 띄우고 기다리는 것

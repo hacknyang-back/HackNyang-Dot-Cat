@@ -20,7 +20,7 @@ Windows 10/11 (64비트)이면 됩니다.
 1. [Releases](https://github.com/hacknyang-back/HackNyang-Dot-Cat/releases/latest)에서 `dot-cat-v…-windows-x64.zip`을 받습니다.
 2. 받은 파일이 올라온 것과 같은지 봅니다. PowerShell에서 아래를 치고, 나온 값을 같은 곳의 `.sha256` 파일에 적힌 값과 견줍니다.
    ```powershell
-   Get-FileHash $env:USERPROFILE\Downloads\dot-cat-v0.2.0-windows-x64.zip
+   Get-FileHash $env:USERPROFILE\Downloads\dot-cat-v0.2.1-windows-x64.zip
    ```
 3. 압축을 풀고 `dot-cat` 폴더의 **dot-cat.exe**를 두 번 누릅니다. `_internal` 폴더는 exe 옆에 그대로 두세요.
 
@@ -92,6 +92,7 @@ python shortcut.py
 | 연결 끊김 | 컴퓨터에 닿지 않습니다 |
 
 맨 아래 줄은 지금 글을 넣을 수 있는지입니다. `✎ 글 넣기`면 됩니다. `✕ tmux 밖이에요`처럼 까닭이 보이면 안 됩니다.
+`✕ 확인하지 못했어요`는 "안 된다"가 아니라 **알 수 없어서 넣지 않는다**는 뜻입니다 (아래 [그룹을 바꾼 셸](#그룹을-바꾼-셸에서-켠-claude)).
 
 ## 고양이를 누르면
 
@@ -109,6 +110,8 @@ python shortcut.py
 | :- | :- | :- |
 | 노드, tmux 안 | 됨 | 됨 |
 | 노드, tmux 밖 | 안 됨. `/exit` 뒤 tmux에서 `claude --continue`로 다시 켜면 됨 | 안 됨 |
+| 노드, 그룹을 바꾼 셸의 tmux 안 | 됨 | 됨 |
+| 노드, 그룹을 바꾼 셸의 tmux 밖 | 안 됨. "확인하지 못했어요" | 안 됨 |
 | 이 PC | 됨. 창은 앞으로 나오지 않음 | 됨 |
 | 이 PC, 관리자 권한으로 켠 창 | 안 된다고 알림 (시험해 보지 않음) | 시험해 보지 않음 |
 
@@ -116,6 +119,19 @@ python shortcut.py
   Claude Code 2.1.247부터 됩니다. 더 옛 버전이면 글이 칸에 남고 "시작을 못 봤어요"가 뜹니다.
 - 여러 줄이거나 긴 글은 Claude Code가 "붙여 넣은 글"로 표시해 Claude에게 주고, 탭을 빈칸 넷으로 바꿉니다. 직접 붙여 넣어도 같습니다.
 - 원래 창에 쓰다 만 글이 있으면 그 뒤에 붙으니 조심하세요.
+
+### 그룹을 바꾼 셸에서 켠 Claude
+
+`newgrp docker`를 한 셸에서 Claude를 켜면 그 프로세스의 그룹이 `docker`가 됩니다. 리눅스는 그룹까지 같아야
+프로세스의 속(환경 변수, 열어 둔 파일)을 보여 주므로, SSH로 들어간 냥이 창은 그것을 읽지 못합니다.
+그래서 0.2.1부터는 이렇게 합니다.
+
+- Claude가 쓰는 터미널(`ps`는 보통 누구에게나 알려 줍니다)이 내 tmux의 어느 칸인지 찾습니다. 찾으면 평소처럼 넣습니다.
+- 못 찾으면 tmux 밖인지 알 수 없으므로 "확인하지 못했어요"라고 합니다. 찾아보는 곳은 `/tmp/tmux-<번호>/`의 소켓입니다.
+  `tmux -S`나 `TMUX_TMPDIR`로 다른 곳에 만든 tmux는 못 찾습니다.
+- 키보드를 함께 쥔 프로그램이 있는지도 다 볼 수 없습니다. `node`, `npm`, `python`, `docker`, `sh` 따위의 **이름으로 도는 것**은
+  지나가게 하고, 그 밖의 것이 같은 터미널 맨 앞에 있으면 넣지 않습니다. `vim`, `nano` 같은 편집기가 그렇게 걸립니다.
+  MCP 서버라도 자기 이름으로 도는 것(`uvx`나 `pip`로 깐 `mcp-server-git` 따위, Go 같은 것으로 만든 것)이 있으면 역시 넣지 않습니다.
 
 ## 꾸미기
 
@@ -168,6 +184,8 @@ python hooks.py remove "docker"
 - 폴더 신뢰를 묻는 첫 화면의 세션은 `claude agents`에 나오지 않아 고양이도 없습니다.
 - 이모지는 한 가지 색으로 보입니다(tkinter의 한계). 복사하면 원래 이모지입니다.
 - 노드는 리눅스만 됩니다. 도움말의 명령은 우분투와 데비안의 것입니다.
+- 그룹을 바꾼 셸의 Claude에 `vim`, `nano`가 아닌 `python`, `node`로 만든 편집기를 **직접** 겹쳐 켜 두면 알아채지 못할 수 있습니다.
+  Claude Code가 Ctrl+G로 건넨 글 파일(`claude-prompt-…`)을 연 것은 알아챕니다.
 - 0.1.0과 0.2.0을 함께 켜면 서로를 모릅니다. 옛 창은 직접 닫으세요.
 
 훅이 없는 노드만 그런 것:
@@ -196,7 +214,7 @@ python hooks.py remove "docker"
 | `sprites.py`, `ui.py` | 글자로 그린 고양이와 옷, 함께 쓰는 색과 단추 |
 | `shortcut.py` | 바로가기 만들기 |
 | `build.py`, `selfcheck.py`, `helper.py` | exe 묶기, 빠진 것 없는지 스스로 살피기, 따로 도는 일 부르기 |
-| `tests/` | 시험과 가짜 노드. `python -m unittest discover tests` |
+| `tests/` | 시험과 가짜 노드. `python -m unittest discover tests`. 리눅스에서 도는 것(`*_check.py`)은 GitHub Actions에서만 |
 
 막힌 곳과 고친 과정은 [DEV_LOG.md](DEV_LOG.md), 다음에 할 일은 [ROADMAP.md](ROADMAP.md)에 있습니다.
 

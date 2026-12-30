@@ -41,9 +41,7 @@ PAGES = [
         ("열쇠에 암호가 있을 때 — 열쇠를 맡아 두는 ssh-agent를 켜요. " + ADMIN + "에서 해요.",
          "Set-Service ssh-agent -StartupType Automatic; Start-Service ssh-agent"),
         ("그다음 보통 PowerShell에서 열쇠를 맡겨요. 열쇠의 암호는 여기서 한 번만 쳐요.", "ssh-add"),
-        ("\"tmux 밖이에요\" — [2. Claude 켜기]의 맨 아래를 보세요.", ""),
-        ("\"확인하지 못했어요\" — newgrp docker처럼 그룹을 바꾼 셸에서 켠 Claude는 다 볼 수 없어서, 모르면 넣지 않아요. "
-         "그 터미널에서 직접 쓰거나, tmux 안에서 다시 켜 보세요.", ""),
+        ("\"tmux 밖이에요\" — [2. Claude 켜기]의 맨 아래를 보세요. \"확인하지 못했어요\"면 그 터미널에서 직접 쓰세요.", ""),
     ]),
 ]
 

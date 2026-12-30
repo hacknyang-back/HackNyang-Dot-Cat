@@ -53,7 +53,9 @@ with open(home + "/.claude/sessions/%d.json" % os.getpid(), "w") as f:
                    startedAt=1, status="idle"), f)
 with open(out, "wb", buffering=0) as f:
     f.write(b"|")
-    if extra:   # Ctrl+G처럼: 편집기가 키보드를 받고, claude는 끝나기를 기다린다
+    if extra == ["closed"]:   # 표준 입력을 닫은 자식. 들여다볼 수 있으면 전처럼 지나간다
+        subprocess.Popen(["sleep", "600"], preexec_fn=lambda: os.close(0))
+    elif extra:   # Ctrl+G처럼: 편집기가 키보드를 받고, claude는 끝나기를 기다린다
         subprocess.run(extra)
     while True:
         f.write(os.read(0, 1000))
@@ -161,6 +163,7 @@ def main():
     try:
         for name, where, other, *editor in (
                 ("same-in", "in", False),
+                ("same-closed", "in", False, "closed"),
                 ("same-out", "out", False),
                 ("other-in", "in", True),
                 ("other-out", "out", True),
@@ -181,14 +184,14 @@ def main():
 
         blocks = look()
         print("상태 읽기:", blocks)
-        for name, block in {"same-in": "", "same-out": "no-tmux", "other-in": "", "other-out": "unchecked",
+        for name, block in {"same-in": "", "same-closed": "", "same-out": "no-tmux", "other-in": "", "other-out": "unchecked",
                             "other-hidden": "unchecked", "same-nano": "", "other-nano": "", "other-prompt": "",
                             "other-python": ""}.items():
             assert blocks[name] == block, (name, blocks[name], block)
         print("상태 읽기 PASS")
 
         failed = []
-        for name, why in {"same-in": "", "same-out": "no-tmux", "other-in": "", "other-out": "unchecked",
+        for name, why in {"same-in": "", "same-closed": "", "same-out": "no-tmux", "other-in": "", "other-out": "unchecked",
                           "other-hidden": "unchecked", "same-nano": "editor", "other-nano": "unchecked",
                           "other-prompt": "editor", "other-python": "editor"}.items():
             said = sender.send(Node(), cats[name].pid(), "안녕 " + name)
