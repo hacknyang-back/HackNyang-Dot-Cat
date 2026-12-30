@@ -20,6 +20,29 @@ TIMEOUT = 15  # 초. 이만큼 기다려도 답이 없으면 "모름"
 HOME = os.path.expanduser("~")
 LATE = 8      # 초. 일이 시작되고 이 창이 알아채기까지 이보다 오래 걸리지 않는다
 HOOK_FILES = ".local/share/dot-cat/state/*.state"  # 집 폴더 아래. 훅이 적는 곳
+# 노드에서 claude가 어느 tmux에 있는지 찾는 셸 함수. remote.py, sender.py, realwindow.py가 함께 쓴다.
+# newgrp docker 같은 셸에서 켠 claude는 그룹이 달라 우리가 /proc/PID/environ을 읽을 수 없다.
+# 그때는 claude의 터미널(ps는 알려 준다)이 어느 tmux 칸인지 내 소켓마다 물어서 찾는다.
+TMUX = r'''
+# $1 = 프로세스 번호. 환경 변수 TMUX의 소켓을 찍는다 (tmux 밖이면 빈 글). environ을 못 읽으면 실패한다
+tmux_env() {
+    vars=$(tr '\0' '\n' 2>/dev/null <"/proc/$1/environ") || return 1
+    printf '%s\n' "$vars" | sed -n 's/^TMUX=\([^,]*\),.*/\1/p'
+}
+# $1 = 프로세스 번호, $2 = 칸에서 알고 싶은 것. 그 터미널이 칸인 소켓을 socket에, 답을 found에 적는다
+find_pane() {
+    format=$2
+    set -- $(ps -o tty= -p "$1" </dev/null)
+    for socket in /tmp/tmux-"$(id -u)"/*; do
+        [ -S "$socket" ] || continue
+        found=$(timeout -k 1 5 tmux -S "$socket" list-panes -a -F "#{pane_dead} #{pane_tty} $format" </dev/null 2>/dev/null |
+                awk -v tty="/dev/$1" '$1 == 0 && $2 == tty { sub(/^[^ ]+ [^ ]+ /, ""); print; exit }')
+        [ -z "$found" ] || return 0
+    done
+    socket=
+    return 1
+}
+'''
 
 ORDER = ["waiting", "done", "stopped", "busy", "unknown", "lost", "idle"]  # 앞에 올수록 먼저 보인다
 LABEL = {"waiting": "답 기다려요!", "done": "다 했어요!", "busy": "일하는 중", "unknown": "모름",
@@ -124,17 +147,17 @@ class Here:
 
 
 def parse(machine, text, code=0, notes=""):
-    """claude agents의 답을 Session 목록으로. notes는 "상태 시각 세션번호"(훅)나 "no-tmux 프로세스번호"인 줄들."""
+    """claude agents의 답을 Session 목록으로. notes는 "상태 시각 세션번호"(훅), "no-tmux 프로세스번호", "unchecked 프로세스번호"인 줄들."""
     if code == 127:
         raise ProbeError("unknown", "claude를 찾지 못했어요")
     if code != 0:
         raise ProbeError("unknown", "claude agents 명령이 실패했어요")
-    turns, blocked = {}, set()
+    turns, blocked = {}, {}
     for words in map(str.split, notes.splitlines()):
         if len(words) == 3:
             turns[words[2]] = (words[0], words[1])
-        elif len(words) == 2 and words[0] == "no-tmux":
-            blocked.add(words[1])
+        elif len(words) == 2 and words[0] in ("no-tmux", "unchecked"):
+            blocked[words[1]] = words[0]
     try:
         return [_session(machine, entry, turns, blocked) for entry in json.loads(text)]
     except (ValueError, TypeError, AttributeError, RecursionError):
@@ -165,7 +188,7 @@ def _session(machine, entry, turns, blocked):
     return Session(machine=machine, state=now, cwd=get("cwd", str, ""), pid=pid, name=get("name", str, ""),
                    key=short_id or f"{pid}:{entry.get('startedAt')}",  # /clear를 해도 바뀌지 않는다
                    detail=detail, turn=turns.get(talk, ()), talk=talk,
-                   block="background" if short_id else "no-tmux" if str(pid) in blocked else "")
+                   block="background" if short_id else blocked.get(str(pid), ""))
 
 
 class Tracker:

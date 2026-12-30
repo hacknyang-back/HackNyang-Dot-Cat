@@ -10,7 +10,7 @@ import helper
 import sessions
 
 # $1 = claude의 프로세스 번호, $2 = 글의 바이트 수. 마지막에 "OK"나 "NO 까닭"을 찍는다.
-SCRIPT = r'''
+SCRIPT = sessions.TMUX + r'''
 PATH="$HOME/.local/bin:$HOME/.npm-global/bin:/usr/local/bin:$PATH"
 pid=$1 size=$2 socket=
 buffer=dot-cat-$$
@@ -42,22 +42,41 @@ alone() {
     tty=$1 reason=not-foreground
     case "$2" in *+*) ;; *) return 1 ;; esac   # Ctrl+Z로 멈춰 있으면 글이 셸로 들어간다
     # Ctrl+G로 연 편집기처럼 키보드를 함께 잡은 다른 프로그램이 있으면 글이 그리로 간다.
-    reason=editor
-    ! ps -t "$tty" -o pid= -o stat= </dev/null | while read -r other stat; do
-        case "$stat" in *+*) [ "$other" = "$pid" ] || readlink "/proc/$other/fd/0" ;; esac
-    done | grep -qx "/dev/$tty"
+    # 그룹이 다르면 그 프로그램의 표준 입력(fd/0)을 읽을 수 없다. claude의 MCP 서버도 같은 무리에 있어서
+    # "못 읽으면 모두 거부"로 하면 평소에도 못 넣는다. 그래서 MCP 서버를 흔히 돌리는 실행기만 지나가게 하고,
+    # 나머지(vim, nano 따위)는 넣지 않는다. claude가 편집기에 건넨 파일이 보이면 편집기다.
+    reason=$(ps -t "$tty" -o pid= -o stat= -o comm= </dev/null | while read -r other stat name; do
+        case "$stat" in Z*) continue ;; *+*) ;; *) continue ;; esac
+        [ "$other" != "$pid" ] || continue
+        if keys=$(readlink "/proc/$other/fd/0"); then
+            [ "$keys" != "/dev/$tty" ] || echo editor
+        elif grep -qa claude-prompt- "/proc/$other/cmdline" 2>/dev/null; then
+            echo editor
+        elif [ -d "/proc/$other" ]; then   # 그새 끝난 것은 아니다
+            case "$name" in
+                node*|npm*|npx*|MainThread|python*|uv|uvx|bun|deno|docker*|claude|sh|bash|dash) ;;
+                sudo|su|sg|newgrp|doas) ;;   # 다른 사용자로 claude를 띄우고 기다리는 것
+                *) echo unchecked ;;
+            esac
+        fi
+    done | sort | head -n 1)
+    [ -z "$reason" ]
 }
 
 # 1. claude가 터미널 맨 앞에 있는가?
 alone || no "$reason"
 
 # 2. 그 터미널이 정말 tmux의 칸인가?
-socket=$(tr '\0' '\n' <"/proc/$pid/environ" | sed -n 's/^TMUX=\([^,]*\),.*/\1/p')
-[ -n "$socket" ] || no no-tmux
-set -- $(tmux -S "$socket" list-panes -a -F '#{pane_tty} #{pane_id} #{pane_in_mode} #{pane_synchronized}' </dev/null |
-         awk -v tty="/dev/$tty" '$1 == tty { print $2, $3, $4; exit }')
+if socket=$(tmux_env "$pid"); then
+    [ -n "$socket" ] || no no-tmux
+    set -- $(tmux -S "$socket" list-panes -a -F '#{pane_tty} #{pane_id} #{pane_in_mode} #{pane_synchronized}' </dev/null |
+             awk -v tty="/dev/$tty" '$1 == tty { print $2, $3, $4; exit }')
+    [ -n "$1" ] || no no-tmux
+else   # 그룹이 달라 environ을 못 읽는다. 내 tmux의 칸 가운데서 찾고, 없으면 밖인지 모른다
+    find_pane "$pid" '#{pane_id} #{pane_in_mode} #{pane_synchronized}' || no unchecked
+    set -- $found
+fi
 pane=$1
-[ -n "$pane" ] || no no-tmux
 [ "$2" = 0 ] || no scrolling
 [ "$3" = 0 ] || no synchronized   # 켜져 있으면 Enter가 옆 칸에도 눌린다
 
@@ -89,6 +108,7 @@ WHY_NOT = {
     "ended": ("끝난 세션이에요", "새 세션을 켜세요."),
     "no-tmux": ("tmux 밖이에요", "그 창에서 /exit로 끄고 tmux 안에서 claude --continue로 다시 켜면 넣을 수 있어요."),
     "background": ("창 없는 세션이에요", "터미널에서 claude agents로 열어 답하세요."),
+    "unchecked": ("확인하지 못했어요", "tmux 안인지, 다른 프로그램이 키보드를 쓰는지 알 수 없어 넣지 않아요. 그 터미널에서 직접 쓰세요."),
     # 보내다가 알게 되는 것
     "not-idle": ("받을 수 없는 때예요", "그 사이에 일을 시작했거나 답을 기다려요. 조금 뒤에 다시 보내세요."),
     "not-foreground": ("claude가 뒤에 있어요", "그 터미널에서 fg를 쳐 claude를 앞으로 가져온 뒤 다시 보내세요."),

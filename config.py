@@ -9,7 +9,7 @@ import shutil
 import sys
 import tempfile
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 FROZEN = getattr(sys, "frozen", False)               # exe로 켰는가
 HERE = os.path.dirname(os.path.abspath(__file__))    # 코드가 있는 폴더. exe면 _internal
 APP = os.path.dirname(sys.executable) if FROZEN else HERE   # 사용자가 보는 폴더. 0.1.0은 설정을 여기 두었다

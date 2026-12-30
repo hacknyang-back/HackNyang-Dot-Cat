@@ -26,7 +26,7 @@ PATH = 'PATH="$HOME/.local/bin:$HOME/.npm-global/bin:/usr/local/bin:$PATH"; '
 # - claude agents는 무거워서, 세션 파일이 바뀐 시각(hint)이 그대로면 앞의 답을 다시 준다. 파일 속은 읽지 않는다.
 #   시각은 "언제 다시 물을까"만 정하고, 상태는 언제나 claude agents의 답이다. 열 번에 한 번은 그냥 묻는다.
 # - 60초 동안 아무도 묻지 않으면 끝난다. 소리 없이 끊긴 접속이 노드에 남지 않게 하기 위해서다.
-SERVE = PATH + r'''
+SERVE = PATH + sessions.TMUX + r'''
 cd
 hint() {
     [ -n "$(ls --time-style=full-iso -ld .claude/sessions 2>/dev/null)" ] || return
@@ -45,7 +45,11 @@ look() {
     echo "--- $?"
     cat .local/share/dot-cat/state/*.state 2>/dev/null
     for pid in $(pids); do
-        tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | grep -q '^TMUX=' || echo "no-tmux $pid"
+        if socket=$(tmux_env "$pid"); then
+            [ -n "$socket" ] || echo "no-tmux $pid"
+        else   # 못 읽은 것은 "밖"이 아니다. 칸을 찾아보고, 없으면 모른다고 한다
+            find_pane "$pid" '#{pane_id}' || echo "unchecked $pid"
+        fi
     done
 }
 last= times=0

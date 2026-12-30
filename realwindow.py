@@ -20,11 +20,15 @@ user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintyp
 WALKER = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
 # 그 claude가 있는 tmux 칸에 붙는다. $1 = 프로세스 번호
-ATTACH = r'''
-socket=$(tr '\0' '\n' <"/proc/$1/environ" | sed -n 's/^TMUX=\([^,]*\),.*/\1/p')
-tty=/dev/$(ps -o tty= -p "$1")
-where=$([ -n "$socket" ] && tmux -S "$socket" list-panes -a -F '#{pane_tty} #{session_name}:#{window_index}.#{pane_index}' |
-        sed -n "s|^$tty ||p" | head -n 1)
+ATTACH = sessions.TMUX + r'''
+where= format='#{session_name}:#{window_index}.#{pane_index}'
+if socket=$(tmux_env "$1"); then
+    tty=/dev/$(ps -o tty= -p "$1")
+    where=$([ -n "$socket" ] && tmux -S "$socket" list-panes -a -F "#{pane_tty} $format" |
+            sed -n "s|^$tty ||p" | head -n 1)
+else   # 그룹이 달라 environ을 못 읽는다
+    find_pane "$1" "$format" && where=$found
+fi
 [ -n "$where" ] && exec tmux -S "$socket" attach -t "$where"
 echo "세션을 찾지 못했어요. Enter를 누르면 닫혀요."; read -r _
 '''

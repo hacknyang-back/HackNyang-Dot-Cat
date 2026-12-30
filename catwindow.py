@@ -264,6 +264,8 @@ class CatWindow:
             self.note.config(text="지금은 그 창을 열 수 없어요. 끝났거나 연결이 끊겼어요.")
         elif s.block == "background":
             self.note.config(text="창 없이 도는 세션이에요. 터미널에서 claude agents로 여세요.")
+        elif s.block == "unchecked":
+            self.note.config(text="tmux 안인지 확인하지 못해서 여기서 붙을 수 없어요. 그 창을 켠 터미널에서 여세요.")
         elif s.block == "no-tmux":
             self.note.config(text="tmux 밖에서 켠 세션이라 여기서 붙을 수 없어요. 그 창을 켠 터미널에서 여세요.")
         elif self.node:
