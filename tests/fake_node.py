@@ -5,6 +5,8 @@ py@... 는 훅을 넣으라는 말을 이 PC의 python으로 돌린다 (집 폴�
 new@... 는 처음 가는 컴퓨터다. 비밀번호(PASSWORD)로 들어와 열쇠를 등록하기 전에는 열쇠로 들어올 수 없다.
 """
 import asyncio
+import ipaddress
+import socket
 import json
 import os
 import shlex
@@ -19,6 +21,14 @@ from remote import asyncssh  # noqa: E402
 
 def entry(pid, cwd, **more):
     return dict(pid=pid, cwd=cwd, kind="interactive", startedAt=1, sessionId=f"s{pid}", **more)
+
+
+LOOPBACK = str(ipaddress.IPv4Address(socket.INADDR_LOOPBACK))
+
+
+def address(scenario):
+    """시험 서버에서 동작을 고르는 가짜 계정."""
+    return f"{scenario}@{LOOPBACK}"
 
 
 ONE = [entry(201, "/home/me/shop", status="busy")]
@@ -67,6 +77,10 @@ def record(kind, text, **more):
 async def serve(process):
     kind, command = process.get_extra_info("username"), process.command
     out = process.stdout
+    if "codex --version" in command or "claude --version" in command:
+        if "claude --version" in command:
+            out.write("2.1.358 (Claude Code)\n")
+        return process.exit(0)
     if "authorized_keys" in command:           # 열쇠 등록 (register.py)
         registered.add(" ".join(shlex.split(command)[-2:]))
         return process.exit(0)
@@ -139,7 +153,7 @@ class Server(asyncssh.SSHServer):
         return username == "new" and password == PASSWORD
 
 
-def start():
+def start(handler=None, encoding="utf-8"):
     """서버를 켜고 remote.py가 그 서버로만 가게 한다."""
     host_key, my_key = (asyncssh.generate_private_key("ssh-ed25519") for _ in range(2))
 
@@ -151,13 +165,13 @@ def start():
             await serve(process)
 
     async def listen():
-        return await asyncssh.listen("127.0.0.1", 0, server_factory=Server, server_host_keys=[host_key],
-                                     process_factory=handle)
+        return await asyncssh.listen(LOOPBACK, 0, server_factory=Server, server_host_keys=[host_key],
+                                     process_factory=handler or handle, encoding=encoding)
     port = remote.wait(listen(), 10).sockets[0].getsockname()[1]
     global host_public
     public = host_public = host_key.export_public_key().decode().strip()
     remote.CONNECT.update(port=port, client_keys=[my_key], config=None, agent_path=None,
-                          known_hosts=f"[127.0.0.1]:{port} {public}".encode())
+                          known_hosts=f"[{LOOPBACK}]:{port} {public}".encode())
 
 
 def use_files(home):

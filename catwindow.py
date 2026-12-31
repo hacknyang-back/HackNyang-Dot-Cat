@@ -1,7 +1,6 @@
 """고양이를 누르면 열리는 창: 마지막 답을 읽고, 복사하고, 다음 글을 넣는다. 세션마다 하나씩 따로 열린다."""
 import ctypes
 import re
-import threading
 import time
 import tkinter as tk
 import unicodedata
@@ -9,6 +8,7 @@ from tkinter import font
 
 import answers
 import realwindow
+from providers import resume_command
 import sender
 import sessions
 from ui import ALERT, CODE_FONT, FAINT, FONT, INK, PAPER
@@ -26,7 +26,15 @@ class CatWindow:
         self.root = tk.Toplevel(app.root, bg=PAPER, padx=8, pady=6)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
 
+        self.provider = app.watchers[s.machine].providers[s.provider]
         self.title = self.label(size=9, bold=True)
+        details = self.row()
+        self.button(details, "ID 복사", lambda: self.copy(s.talk), "right")
+        self.button(details, "재개 안내", self.guide, "right")
+        self.path = tk.Entry(details, font=(FONT, 8), relief="flat", readonlybackground=PAPER, fg=FAINT)
+        self.path.insert(0, s.cwd)
+        self.path.config(state="readonly")
+        self.path.pack(side="left", expand=True, fill="x")
         self.asking = self.label()                       # 무엇을 묻는지. 기다릴 때만 보인다
         bar = self.row()
         self.when = tk.Label(bar, bg=PAPER, fg=FAINT, font=(FONT, 8), anchor="w", justify="left")
@@ -38,7 +46,10 @@ class CatWindow:
 
         bottom = self.row(side="bottom")
         self.send_button = self.button(bottom, "보내기 (Ctrl+Enter)", self.send)
-        self.button(bottom, "진짜 창 열기", self.open_real)
+        if s.provider == "claude":
+            self.button(bottom, "진짜 창 열기", self.open_real)
+        else:
+            self.button(bottom, "대화 찾기", self.open_real)
         self.button(bottom, "꾸미기", lambda: self.app.dress(s), "right")
         self.note = self.label(side="bottom")
         self.text = tk.Text(self.root, height=6, width=10, font=(FONT, 10), wrap="word", undo=True)
@@ -105,21 +116,34 @@ class CatWindow:
     def refresh(self):
         s = self.session()
         if s:
-            self.root.title(f"{s.machine} · {self.app.called(s)}")
-        state = " · ".join(filter(None, [sessions.LABEL[s.state], s.detail])) if s else "끝난 세션이에요"
-        self.title.config(text=f"{self.id[0]} — {state}" + (f"\n{s.cwd}" if s else ""))
+            self.root.title(f"{s.machine} · {s.engine} · {self.app.called(s)}")
+            if self.path.get() != s.cwd:
+                self.path.config(state="normal")
+                self.path.delete(0, "end")
+                self.path.insert(0, s.cwd)
+                self.path.config(state="readonly")
+        state = " · ".join(filter(None, [sessions.LABEL[s.state], s.detail])) if s else "현재 목록에 없어요 · 실행 여부 확인 불가"
+        self.title.config(text=(f"{s.machine} · {s.engine} · {self.app.called(s)} — {state}\n{s.talk}" if s else state))
         why, busy = sender.why_not(s), self.app.is_sending(self.id)
-        self.send_button.config(state="disabled" if why or busy else "normal")
+        receipt = self.app.receipts.get(self.id, ("",))[0]
+        self.send_button.config(state="disabled" if why or busy or receipt else "normal",
+                                text="보내기 (지금 일 끝나면 시작)" if s and s.provider == "codex" and s.state == "busy"
+                                else "보내기 (Ctrl+Enter)")
+        if receipt == "queued" and receipt != getattr(self, "receipt", None):
+            self.note.config(text="대기열 등록 완료 · 실제 시작은 아직 확인하지 못했어요.")
+        elif receipt == "uncertain" and receipt != getattr(self, "receipt", None):
+            self.note.config(text="등록 여부 미확인 · 자동 재전송하지 않아요. 원래 CLI에서 확인하세요.")
+        self.receipt = receipt
         if why and not busy and self.note["text"] in ("", *map(self.explain, sender.WHY_NOT)):
             self.note.config(text=self.explain(why))
         elif not why and self.note["text"] in map(self.explain, sender.WHY_NOT) and not self.app.failed(self.id):
             self.note.config(text="")
-        if s is None or s.state != "waiting":
+        if s is None or s.state not in sessions.WAIT:
             self.ask("")  # 물음이 끝났다. 남겨 두면 다음 물음과 헷갈린다
         if s and not self.reading:
-            if s.state in ("busy", "waiting") or self.count() != self.worked:
+            if s.state in ("busy", *sessions.WAIT) or self.count() != self.worked:
                 self.stale = True   # 읽은 뒤에 더 일했다. 보이는 답은 이제 앞의 답이다
-            elif s.state in ("lost", "unknown") or s.talk != self.talk:
+            elif (s.state in ("lost", "unknown") and not s.history) or s.talk != self.talk:
                 self.missed = True  # 안 보이는 동안 일했는지 알 수 없다. 다시 보여도 다시 읽기 전에는 믿지 않는다
             self.head()
 
@@ -143,12 +167,15 @@ class CatWindow:
         self.talk, self.missed = s.talk, False
         self.load_button.config(state="disabled")
         self.when.config(text="읽는 중…", bg=PAPER)
-        threading.Thread(target=self.fetch, args=(s,), daemon=True).start()
+        if not self.app.background(self.fetch, s):
+            self.reading = False
+            self.load_button.config(state="normal")
+            self.when.config(text="다른 요청이 많아요. 잠시 후 다시 읽으세요.")
 
     def fetch(self, s):
         """일꾼 스레드. 결과는 화면 스레드로 넘긴다."""
         try:
-            found, problem = answers.read(s.talk, self.node), ""
+            found, problem = self.provider.read(s), ""
         except answers.Unreadable as error:
             found, problem = None, str(error)
         except (sessions.ProbeError, TimeoutError, OSError):
@@ -166,28 +193,32 @@ class CatWindow:
         self.old = ""
         if found is None:
             self.answers = []
-            self.view.fill("")
+            self.shown = -1
+            self.show_page()
             self.ask("")
             self.old = f"읽지 못했어요 — {problem}"
         else:
             late = time.time() - found.now  # 그 컴퓨터와 이 PC의 시계 차이
-            self.answers = [(text, when + late) for text, when in found.answers]
+            self.answers = [(text, when + late if when else None) for text, when in found.answers]
             began = self.app.trackers[self.id[0]].began.get(self.id[1], 0)
-            resting = s and s.state in ("idle", "done", "stopped")
+            resting = s and s.state in ("idle", "done", "stopped", "failed")
             if not self.answers:
-                self.old = "아직 끝난 답이 없어요"
-            elif s and s.state == "waiting" and found.unanswered:
+                if s and s.state == "idle" and not found.unanswered and not s.latest and not sender.why_not(s):
+                    self.old = "아직 답이 없어요. 첫 글을 보내 보세요"
+                else:
+                    self.old = "아직 끝난 답이 없어요"
+            elif s and s.state in sessions.WAIT and found.unanswered:
                 self.old = "아래는 앞의 답이에요. 지금 일의 답은 아직 없어요"
             elif resting and found.unanswered:
                 self.old = "마지막에 넣은 글에는 답이 없어요 (멈췄거나 아직 안 적혔어요). 아래는 앞의 답이에요"
-            elif resting and self.answers[-1][1] < began:
+            elif resting and self.answers[-1][1] and self.answers[-1][1] < began:
                 self.old = "새 답이 아직 기록에 없어요. 아래는 앞의 답이에요"
             self.shown = len(self.answers) - 1
             self.show_page()
-            waiting = s and s.state == "waiting"
+            waiting = s and s.state in sessions.WAIT
             self.ask(f"묻고 있어요 ({time.strftime('%H:%M:%S')}에 읽음) — {found.question or '무엇인지는 읽지 못했어요.'}\n"
-                     "답은 [진짜 창 열기]로 가서 하세요." if waiting else "")
-        if self.old and s and (self.tries or s.state == "done") and self.tries < RETRIES:
+                     "응답과 승인은 원래 CLI에서 해 주세요." if waiting else "")
+        if self.old and s and s.provider == "claude" and (self.tries or s.state == "done") and self.tries < RETRIES:
             self.root.after(1000, lambda: self.load(again=True))
         self.stale = bool(s) and self.count() != self.worked
         self.head()
@@ -199,7 +230,7 @@ class CatWindow:
     def head(self):
         """지금 보이는 답이 언제 것이고, 새것인지."""
         s = self.session()
-        busy, waiting = s and s.state == "busy", s and s.state == "waiting"
+        busy, waiting = s and s.state == "busy", s and s.state in sessions.WAIT
         warn = self.old
         if self.stale and not busy and not (waiting and self.asking["text"]):
             warn = "묻는 것이 생겼어요. [다시 읽기]를 누르세요" if waiting else "새 답이 나왔어요. [다시 읽기]를 누르세요"
@@ -210,6 +241,9 @@ class CatWindow:
         lines = [warn] if warn else []
         if self.answers:
             when = self.answers[self.shown][1]
+            if not when:
+                self.when.config(text="답변 시각 확인 불가", bg=ALERT)
+                return
             minutes = max(0, int(time.time() - when) // 60)
             ago = "방금" if minutes == 0 else f"{minutes}분 전" if minutes < 60 else f"{minutes // 60}시간 전"
             page = "" if self.shown == len(self.answers) - 1 else f" · 끝에서 {len(self.answers) - self.shown}번째 답"
@@ -243,7 +277,11 @@ class CatWindow:
         s = self.session()
         finish_hangul(self.text)
         words = self.text.get("1.0", "end-1c")
-        if self.app.is_sending(self.id) or not sender.clean(words):
+        if self.app.is_sending(self.id) or self.id in self.app.receipts or not sender.clean(words):
+            return
+        if s is not None and self.path.get() != s.cwd:
+            self.note.config(text="작업 경로가 바뀌었어요. 경로를 확인하고 다시 보내세요.")
+            self.refresh()
             return
         why = sender.why_not(s)
         if why:
@@ -258,9 +296,22 @@ class CatWindow:
         if self.text.get("1.0", "end-1c") == words:
             self.text.delete("1.0", "end")
 
+    def guide(self):
+        command = resume_command(self.session())
+        if command:
+            self.copy(command)
+            self.note.config(text=f"재개 명령 복사됨 · {command}\n이미 열린 대화는 재개하지 마세요. "
+                             "원래 작업이 끝나고 창을 닫은 뒤 같은 컴퓨터의 작업 폴더에서만 실행하세요.")
+        else:
+            self.note.config(text="재개할 ID를 확인하지 못했어요.")
+
     def open_real(self):
         s = self.session()
-        if s is None or s.state == "lost" or not s.pid:
+        if s and s.provider == "codex":
+            self.copy(s.talk)
+            self.note.config(text="ID를 복사했어요. 원래 노드의 codex agents에서 대화를 확인하세요. "
+                             "독립 실행 중이면 처음 켠 터미널로 가세요.")
+        elif s is None or s.state == "lost" or not s.pid:
             self.note.config(text="지금은 그 창을 열 수 없어요. 끝났거나 연결이 끊겼어요.")
         elif s.block == "background":
             self.note.config(text="창 없이 도는 세션이에요. 터미널에서 claude agents로 여세요.")
@@ -276,7 +327,8 @@ class CatWindow:
                 self.note.config(text="ssh를 찾지 못해 터미널을 열 수 없어요.")
         else:
             self.note.config(text="창을 찾는 중…")
-            threading.Thread(target=self.find_real, args=(s.pid,), daemon=True).start()
+            if not self.app.background(self.find_real, s.pid):
+                self.note.config(text="다른 요청이 많아요. 잠시 후 다시 시도하세요.")
 
     def find_real(self, pid):
         try:
@@ -292,7 +344,11 @@ class CatWindow:
                              else "그 창을 찾지 못했어요. 작업 표시줄에서 직접 여세요.")
 
     def keep_draft(self):
-        self.app.drafts[self.id] = self.text.get("1.0", "end-1c")
+        words = self.text.get("1.0", "end-1c")
+        if words:
+            self.app.drafts[self.id] = words
+        else:
+            self.app.drafts.pop(self.id, None)
 
     def close(self):
         finish_hangul(self.text)

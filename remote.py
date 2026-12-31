@@ -94,6 +94,7 @@ def problem(error):
 class Node:
     def __init__(self, machine, address):
         self.machine, self.address = machine, address
+        self.closed = False
         self.connection = self.shell = None
         self.door = asyncio.Lock()  # 두 스레드가 함께 접속하지 않게
 
@@ -115,19 +116,35 @@ class Node:
 
     def close(self):
         """창이 닫힐 때. 노드의 반복문은 읽을 것이 없어져 스스로 끝난다."""
+        self.closed = True
         LOOP.call_soon_threadsafe(self._drop)
 
     async def _connect(self):
         async with self.door:
+            if self.closed:
+                raise ProbeError("lost", "감시를 종료했어요")
             if self.connection and not self.connection.is_closed():
                 return self.connection
             user, _, host = self.address.rpartition("@")
             try:
                 self.connection = await asyncssh.connect(host, username=user or (), **CONNECT)
+                if self.closed:
+                    self._drop()
+                    raise ProbeError("lost", "감시를 종료했어요")
                 self.shell = None
                 return self.connection
             except (OSError, ValueError, asyncssh.Error, asyncio.TimeoutError, asyncio.CancelledError) as error:
                 raise problem(error)
+
+    async def codex_probe(self):
+        """codex가 없어도 Claude의 셸은 닫지 않는다."""
+        conn = await self._connect()
+        command = PATH + r'''
+if command -v codex >/dev/null; then
+    timeout 5 codex --version </dev/null
+    test ! -S "${CODEX_HOME:-$HOME/.codex}/app-server-control/app-server-control.sock" || echo socket
+fi'''
+        return await self._run(conn, command, b"")
 
     async def _ask(self):
         await self._connect()
@@ -142,15 +159,31 @@ class Node:
             code, _, notes = rest.partition("\n")
             return text, int(code), notes
         except (OSError, ValueError, EOFError, asyncssh.Error, asyncio.CancelledError) as error:
-            self._drop()
+            # Claude 셸만 지연되어도 Codex의 채널은 유지한다.
+            if self.shell:
+                self.shell.close()
+                self.shell = None
             raise problem(error)
 
     @staticmethod
     async def _run(connection, command, data):
-        done = await connection.run(command, input=data, encoding=None)
-        if done.exit_status is None:  # asyncssh는 도중에 끊겨도 온 데까지만 조용히 돌려준다
-            raise TimeoutError
-        return done.stdout.decode("utf-8", "replace")
+        limit = 101_000_000 if ".claude/projects" in command else 8_000_000
+        process = await connection.create_process(command, stderr=asyncssh.DEVNULL, encoding=None)
+        try:
+            if data:
+                process.stdin.write(data)
+            process.stdin.write_eof()
+            output = bytearray()
+            while block := await process.stdout.read(65536):
+                output.extend(block)
+                if len(output) > limit:
+                    raise TimeoutError
+            await process.wait_closed()
+            if process.exit_status is None:
+                raise TimeoutError
+            return output.decode("utf-8", "replace")
+        finally:
+            process.close()
 
     def _drop(self):
         connection, self.connection, self.shell = self.connection, None, None

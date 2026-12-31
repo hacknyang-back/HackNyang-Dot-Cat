@@ -13,7 +13,7 @@ import subprocess
 import time
 from collections import Counter
 from ctypes import wintypes
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 TIMEOUT = 15  # 초. 이만큼 기다려도 답이 없으면 "모름"
@@ -44,9 +44,10 @@ find_pane() {
 }
 '''
 
-ORDER = ["waiting", "done", "stopped", "busy", "unknown", "lost", "idle"]  # 앞에 올수록 먼저 보인다
+ORDER = ["approval", "waiting", "done", "failed", "stopped", "busy", "unknown", "lost", "idle"]
+WAIT = ("waiting", "approval")
 LABEL = {"waiting": "답 기다려요!", "done": "다 했어요!", "busy": "일하는 중", "unknown": "모름",
-         "lost": "연결 끊김", "stopped": "멈췄어요", "idle": "쉬는 중"}
+         "lost": "연결 끊김", "stopped": "중단됨", "idle": "쉬는 중", "approval": "승인 대기", "failed": "실패"}
 WAITING_FOR = {"permission prompt": "허락을 기다려요", "input needed": "질문에 답해 주세요",
                "sandbox request": "샌드박스 허락을 기다려요", "worker request": "작업자 요청을 기다려요",
                "dialog open": "창이 열려 있어요"}
@@ -65,6 +66,15 @@ class Session:
     turn: tuple = ()   # 훅이 적은 (상태, 시각). 훅이 없으면 ()
     block: str = ""    # 글을 넣을 수 없는 까닭 (sender.WHY_NOT의 이름). 없으면 ""
     talk: str = ""     # 세션 번호. /clear를 하면 바뀐다
+    provider: str = "claude"
+    observed: float = field(default_factory=time.time, compare=False)
+    capabilities: tuple = ("read", "send", "terminal")
+    history: bool = False
+    latest: tuple = ()  # Codex 마지막 턴 ID와 결과
+
+    @property
+    def engine(self):
+        return self.provider.capitalize()
 
 
 class ProbeError(Exception):
@@ -105,7 +115,7 @@ def ask_here(machine):
     for path in glob.glob(os.path.join(HOME, HOOK_FILES)):
         try:
             with open(path, encoding="utf-8") as f:
-                notes.append(f.read())
+                notes.append(f.read(512))
         except OSError:
             pass  # 막 지워지거나 바뀌는 중이면 다음에 읽는다
     return parse(machine, done.stdout, done.returncode, "".join(notes))
@@ -159,7 +169,12 @@ def parse(machine, text, code=0, notes=""):
         elif len(words) == 2 and words[0] in ("no-tmux", "unchecked"):
             blocked[words[1]] = words[0]
     try:
-        return [_session(machine, entry, turns, blocked) for entry in json.loads(text)]
+        if len(text) > 4_000_000:
+            raise ValueError
+        rows = json.loads(text)
+        if not isinstance(rows, list) or len(rows) > 256:
+            raise ValueError
+        return [_session(machine, entry, turns, blocked) for entry in rows]
     except (ValueError, TypeError, AttributeError, RecursionError):
         raise ProbeError("unknown", "알 수 없는 답이 왔어요")
 
@@ -173,7 +188,7 @@ def _session(machine, entry, turns, blocked):
             raise TypeError(name)  # 모르는 모양이면 짐작하지 않는다
         return value
 
-    background = {"working": "busy", "blocked": "waiting", "done": "idle", "failed": "stopped", "stopped": "stopped"}
+    background = {"working": "busy", "blocked": "waiting", "done": "idle", "failed": "failed", "stopped": "stopped"}
     status, state = get("status", str, ""), get("state", str, "")
     if status == "waiting" or state == "blocked":
         now = "waiting"
@@ -183,12 +198,15 @@ def _session(machine, entry, turns, blocked):
         now = status if status in ("busy", "idle") else "unknown"
     why, pid, talk, short_id = get("waitingFor", str, ""), get("pid", int, 0), get("sessionId", str, ""), get("id", str, "")
     detail = WAITING_FOR.get(why, why) if now == "waiting" else ""
+    if now == "waiting" and why in ("permission prompt", "sandbox request"):
+        now = "approval"
     if now == "unknown" and (status or state):
         detail = f"모르는 상태: {(state or status)[:20]}"
+    block = "background" if short_id else blocked.get(str(pid), "")
     return Session(machine=machine, state=now, cwd=get("cwd", str, ""), pid=pid, name=get("name", str, ""),
-                   key=short_id or f"{pid}:{entry.get('startedAt')}",  # /clear를 해도 바뀌지 않는다
+                   key=f"claude:{short_id or pid}:{entry.get('startedAt')}:{talk}",
                    detail=detail, turn=turns.get(talk, ()), talk=talk,
-                   block="background" if short_id else blocked.get(str(pid), ""))
+                   block=block, capabilities=("read",) if block or not talk or not pid else ("read", "send", "terminal"))
 
 
 class Tracker:
@@ -209,31 +227,54 @@ class Tracker:
         self.machine = machine
         self.cats = {k: replace(s, machine=machine) for k, s in self.cats.items()}
 
-    def update(self, sessions):
+    def update(self, sessions, provider=None):
         """새로 읽은 목록을 받는다. 지금 알려야 할 세션들을 돌려준다."""
-        before, self.cats = self.cats, {}
+        before = self.cats
+        self.cats = {k: s for k, s in before.items() if provider and s.provider != provider}
         for s in sessions:
             old = before.get(s.key)
-            if s.pid == 0 and s.state in ("idle", "stopped") and (old is None or old.state == "idle"):
+            if s.provider == "codex":
+                self.cats[s.key] = self._codex(s, old)
+                continue
+            if s.pid == 0 and s.state in ("idle", "stopped", "failed") and (old is None or old.state == "idle"):
                 continue  # 예전에 끝난 백그라운드 세션은 보여 주지 않는다
             if self.unhooked and not s.turn:
                 self.turns.pop(s.key, None)
             s = self._with_hook(s, old) if s.turn or s.key in self.turns else self._without_hook(s, old)
             if s.state == "idle" and s.key in self.done:
                 failed = s.turn[:1] == ("failed",)
-                s = replace(s, state="stopped", detail="오류로 끝났어요") if failed else replace(s, state="done")
+                s = replace(s, state="failed", detail="오류로 끝났어요") if failed else replace(s, state="done")
             self.cats[s.key] = s
-        self.cats.pop("", None)  # 읽기 실패를 알리던 고양이
         self.done &= self.cats.keys()
         for memory in self.turns, self.notified, self.worked, self.began:
             for key in memory.keys() - self.cats.keys():
                 del memory[key]
-        return [s for s in self.cats.values() if self._is_news(s)]
+        return [s for s in self.cats.values() if (not provider or s.provider == provider) and self._is_news(s)]
+
+    def _codex(self, s, old):
+        # idle만으로 완료를 추측하지 않는다. 별도 턴 결과가 있어야 한다.
+        working = ("busy", *WAIT)
+        if s.state in working and (not old or old.state not in working):
+            self._works(s.key)
+        if s.state in working and old and old.latest:
+            s = replace(s, latest=old.latest)
+        if s.state == "idle" and s.latest and s.latest[1] == "completed":
+            if old and not old.history and old.latest != s.latest and (old.state in working or old.latest):
+                self.done.add(s.key)
+                if old.state not in working:
+                    self._works(s.key)
+            if s.key in self.done:
+                return replace(s, state="done")
+        elif s.state != "lost":
+            self.done.discard(s.key)
+        if not old and s.state in ("failed", "stopped"):
+            self.notified[s.key] = s.state, s.latest
+        return s
 
     def _without_hook(self, s, old):
         # 바로 앞에서 일하는 것을 봤고 지금 쉬는 것을 봤다. 이때만 "다 했어요".
         # 일하다가 연결이 끊겼으면 old.state가 lost/unknown이라 여기 걸리지 않는다.
-        working = "busy", "waiting"  # 일을 시작하자마자 허락을 물으면 waiting부터 보인다
+        working = ("busy", *WAIT)
         if s.state in working and not (old and old.state in working):
             self._works(s.key)
         if s.state != "idle":
@@ -258,7 +299,7 @@ class Tracker:
                 self.done.add(s.key)
             else:
                 self.done.discard(s.key)
-        if s.state == "waiting":
+        if s.state in WAIT:
             return s
         if s.state == "busy" and turn in ("done-bg", "idle"):
             return replace(s, state="idle", detail=BEHIND)
@@ -272,24 +313,28 @@ class Tracker:
         self.began[key] = time.time() - LATE
 
     def _is_news(self, s):
-        if s.state not in ("waiting", "done", "stopped"):
+        if s.state in ("unknown", "lost"):
+            return False
+        if s.state not in (*WAIT, "done", "stopped", "failed"):
             self.notified.pop(s.key, None)
             return False
-        reason = s.state, s.detail if s.state == "waiting" else s.turn
+        reason = s.state, s.detail if s.state in WAIT else s.latest or s.turn
         if self.notified.get(s.key) == reason:
             return False
         self.notified[s.key] = reason
         return True
 
-    def fail(self, error):
+    def fail(self, error, provider=None):
         """읽지 못했다. 알던 고양이는 모두 모름/연결 끊김이 된다."""
-        cats = self.cats or {"": Session(self.machine, "", error.state)}
-        self.cats = {k: replace(s, state=error.state, detail=error.detail) for k, s in cats.items()}
+        cats = self.cats or {"": Session(self.machine, "", error.state, provider=provider or "claude")}
+        self.cats = {k: replace(s, state=error.state, detail=error.detail)
+                     if not provider or s.provider == provider else s for k, s in cats.items()}
 
     def seen(self, key):
         """사용자가 "다 했어요"나 "멈췄어요"를 눌러서 봤다."""
         self.done.discard(key)
-        if key in self.cats and self.cats[key].state in ("done", "stopped"):
+        if key in self.cats and (self.cats[key].state == "done" or
+                                 self.cats[key].state in ("stopped", "failed") and self.cats[key].provider == "claude"):
             self.cats[key] = replace(self.cats[key], state="idle")
 
 

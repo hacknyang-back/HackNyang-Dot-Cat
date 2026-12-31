@@ -1,5 +1,6 @@
 """python -m unittest discover tests"""
 import ctypes.wintypes
+import gc
 import json
 import os
 import shutil
@@ -158,7 +159,7 @@ class HookTest(unittest.TestCase):
     def test_api_error(self):
         self.see("busy", "busy", "10")
         self.assertEqual(self.see("busy", "failed", "11"), ("busy", "", 0))
-        self.assertEqual(self.see("idle", "failed", "11"), ("stopped", "오류로 끝났어요", 1))
+        self.assertEqual(self.see("idle", "failed", "11"), ("failed", "오류로 끝났어요", 1))
         self.tracker.seen("1")
         self.assertEqual(self.see("idle", "failed", "11"), ("idle", "", 0))
 
@@ -305,6 +306,7 @@ class AppTest(unittest.TestCase):
     """창을 진짜로 띄워 가짜 노드에 붙인다. 이 PC의 세션은 없는 것으로 한다."""
 
     def setUp(self):
+        gc.collect()  # 이전 Tk 창은 반드시 메인 스레드에서 정리한다.
         shutil.rmtree(config.DATA, ignore_errors=True)
         self.addCleanup(setattr, sessions, "ask_here", sessions.ask_here)
         sessions.ask_here = lambda machine: []
@@ -544,13 +546,14 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(self.state(status="busy"), "busy")
         self.assertEqual(self.state(status="idle"), "idle")
         self.assertEqual(self.state(status="waiting", waitingFor="input needed"), "waiting")
+        self.assertEqual(self.state(status="waiting", waitingFor="permission prompt"), "approval")
         self.assertEqual(self.state(), "unknown")
         self.assertEqual(self.state(status="something-new"), "unknown")
 
     def test_background_state_wins(self):
         self.assertEqual(self.state(status="idle", state="working"), "busy")
         self.assertEqual(self.state(status="idle", state="blocked"), "waiting")
-        self.assertEqual(self.state(status="idle", state="failed"), "stopped")
+        self.assertEqual(self.state(status="idle", state="failed"), "failed")
 
     def test_garbage(self):
         entry = '[{"pid": 1, "status": "busy", "cwd": "/a"}]'
@@ -577,7 +580,7 @@ class UncheckedTest(unittest.TestCase):
         class Node:
             def run(self, script, *args, data=b""):
                 return "NO unchecked\n"
-        self.assertEqual(sender.send(Node(), 1, "안녕"), "unchecked")
+        self.assertEqual(sender.send(Node(), 1, "안녕", "s"), "unchecked")
 
     def test_real_window_button_does_not_say_outside(self):
         said = []
@@ -629,7 +632,7 @@ class NodeTest(unittest.TestCase):
     def test_one_link_answers_many_times(self):
         node = self.node("ok")
         for _ in range(3):
-            self.assertEqual([s.state for s in node.ask()], ["waiting", "busy", "idle", "unknown"])
+            self.assertEqual([s.state for s in node.ask()], ["approval", "busy", "idle", "unknown"])
         connection = node.connection
         node.ask()
         self.assertIs(node.connection, connection)
@@ -663,7 +666,7 @@ class NodeTest(unittest.TestCase):
         self.quick()
         for kind, why in dict(ok="", down="lost", nokey="lost", noanswer="no-answer").items():
             with self.subTest(kind):
-                self.assertEqual(sender.send(self.node(kind), 1, "안녕"), why)
+                self.assertEqual(sender.send(self.node(kind), 1, "안녕", "s"), why)
 
 
 class SendTest(unittest.TestCase):
@@ -672,7 +675,7 @@ class SendTest(unittest.TestCase):
 
     def test_only_numbers_reach_the_command_line(self):
         with self.assertRaises(ValueError):
-            sender.send(None, "1; rm -rf /", "x")
+            sender.send(None, "1; rm -rf /", "x", "s")
 
     def test_why_not_is_known_before_clicking(self):
         self.assertEqual([sender.why_not(cat(s)) for s in ("idle", "done", "busy", "waiting", "unknown", "lost")],
@@ -775,13 +778,17 @@ class ConfigTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "config.json")
             config.add_node("a", "u@h", path)
+            with open(path, "rb") as original:
+                before = original.read()
             config.save(path, dict(config.load(path), always_on_top=False))
             config.add_node("b", "u@h2", path)
             with self.assertRaises(config.ConfigError):
                 config.add_node("b", "u@h3", path)
             self.assertEqual(config.load(path), {"always_on_top": False, "vms": [
                 {"name": "a", "ssh": "u@h"}, {"name": "b", "ssh": "u@h2"}]})
-            self.assertEqual(os.listdir(folder), ["config.json"])
+            self.assertCountEqual(os.listdir(folder), ["config.json", "config.json.pre-0.3.0.bak"])
+            with open(path+".pre-0.3.0.bak", "rb") as backup:
+                self.assertEqual(backup.read(), before)
 
     def test_default_path_is_looked_up_each_time(self):
         """기본 경로가 함수를 만들 때 굳으면, 시험이 진짜 config.json에 적는다 (정말 그런 적이 있다)."""
@@ -810,8 +817,13 @@ class ThisPcTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.mkdtemp(dir=safe.HOME)
         self.got, self.list = os.path.join(folder, "got.txt"), os.path.join(folder, "list.json")
-        self.claude = subprocess.Popen([sys.executable, os.path.join(safe.HERE, "fake_claude.py"), self.got],
-                                       creationflags=subprocess.CREATE_NEW_CONSOLE)
+        # Windows의 venv 실행기는 별도 자식을 만든다. 콘솔을 직접 소유한 PID로 시험한다.
+        startup = subprocess.STARTUPINFO()
+        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startup.wShowWindow = 4 if self._testMethodName == "test_window_is_found" else subprocess.SW_HIDE
+        mode = "visible" if startup.wShowWindow else "hidden"
+        self.claude = subprocess.Popen([sys._base_executable, os.path.join(safe.HERE, "fake_claude.py"), self.got, mode],
+                                       creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=startup)
         self.addCleanup(self.claude.wait)
         self.addCleanup(self.claude.kill)
         self.say("idle")
@@ -838,12 +850,16 @@ class ThisPcTest(unittest.TestCase):
             return f.read()
 
     def test_words_arrive_as_they_are(self):
-        self.assertEqual(sender.send(None, self.claude.pid, "안녕 🐱\n둘째 \"줄\" $(x)"), "")
+        self.assertEqual(sender.send(None, self.claude.pid, "안녕 🐱\n둘째 \"줄\" $(x)", "s"), "")
         self.assertEqual(self.read(), "|\x1b[200~안녕 🐱\r둘째 \"줄\" $(x)\x1b[201~\x18\r")
 
     def test_nothing_is_typed_while_it_waits_for_permission(self):
         self.say("waiting")
-        self.assertEqual(sender.send(None, self.claude.pid, "안녕"), "not-idle")
+        self.assertEqual(sender.send(None, self.claude.pid, "안녕", "s"), "not-idle")
+        self.assertEqual(self.read(), "|")
+
+    def test_same_console_different_talk(self):
+        self.assertEqual(sender.send(None, self.claude.pid, "안녕", "stale"), "not-idle")
         self.assertEqual(self.read(), "|")
 
     def test_window_is_found(self):

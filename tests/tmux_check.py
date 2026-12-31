@@ -194,7 +194,7 @@ def main():
         for name, why in {"same-in": "", "same-closed": "", "same-out": "no-tmux", "other-in": "", "other-out": "unchecked",
                           "other-hidden": "unchecked", "same-nano": "editor", "other-nano": "unchecked",
                           "other-prompt": "editor", "other-python": "editor"}.items():
-            said = sender.send(Node(), cats[name].pid(), "안녕 " + name)
+            said = sender.send(Node(), cats[name].pid(), "안녕 " + name, "s-" + name)
             time.sleep(0.5)
             got = cats[name].got()
             expect = f"안녕 {name}".encode() if not why else b""

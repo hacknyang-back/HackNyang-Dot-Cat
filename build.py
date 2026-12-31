@@ -25,7 +25,10 @@ dot-cat.exe를 두 번 누르면 켜집니다. 파이썬은 없어도 됩니다.
 _internal 폴더는 exe와 함께 있어야 합니다. 폴더째 옮기세요.
 
 설정은 이 폴더가 아니라 %LOCALAPPDATA%\\dot-cat 에 있습니다. 새 버전을 다른 폴더에 풀어도 설정은 남습니다.
-쓰는 법: https://github.com/hacknyang-back/HackNyang-Dot-Cat
+Claude Code와 Codex CLI를 [노드]에서 고르세요. 사용법과 제한은 README.md, STATUS.md에서 확인하세요.
+Codex 공유 서버 0.180.0만 다음 일을 예약할 수 있습니다. 승인과 질문은 원래 CLI에서 처리하세요.
+대기열 등록과 작업 시작은 따로 표시합니다. 등록 미확인 때는 대화를 확인하기 전까지 다시 보내지 마세요.
+바뀐 점은 CHANGELOG.md에 있습니다.
 딸린 것들의 라이선스: licenses 폴더. asyncssh의 소스: https://github.com/ronf/asyncssh
 """
 
@@ -38,7 +41,8 @@ def bundle():
     command = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--windowed", "--noupx",
                "--name", "dot-cat", "--icon", icon, "--distpath", DIST, "--workpath", WORK, "--specpath", WORK,
                "--collect-submodules", "asyncssh",   # 이름으로 불러오는 모듈이 있어 PyInstaller가 혼자서는 못 찾는다
-               "--add-data", os.path.join(HERE, "hooks.py") + os.pathsep + "."]
+               "--add-data", os.path.join(HERE, "hooks.py") + os.pathsep + ".",
+               "--add-data", os.path.join(HERE, "codex_history.py") + os.pathsep + "."]
     for name in UNUSED:
         command += ["--exclude-module", name]
     subprocess.run([*command, os.path.join(HERE, "dotcat.pyw")], check=True)
@@ -51,7 +55,7 @@ def licenses():
     shutil.copyfile(os.path.join(HERE, "LICENSE"), os.path.join(FOLDER, "LICENSE.txt"))
     shutil.copyfile(os.path.join(sys.base_prefix, "LICENSE.txt"), os.path.join(folder, "Python.txt"))
     shutil.copyfile(os.path.join(sys.base_prefix, "tcl", "tk8.6", "license.terms"), os.path.join(folder, "Tcl-Tk.txt"))
-    for package in "asyncssh", "cryptography", "cffi", "typing_extensions", "pyinstaller":
+    for package in "asyncssh", "cryptography", "cffi", "typing_extensions", "pyinstaller", "websockets":
         texts = [f for f in importlib.metadata.files(package)
                  if ".dist-info" in str(f) and any(w in f.name.upper() for w in ("LICENSE", "COPYING", "COPYRIGHT"))]
         if not texts:
@@ -88,7 +92,17 @@ if __name__ == "__main__":
     sys.stdout.reconfigure(errors="replace")   # 한글 Windows의 콘솔에는 없는 글자가 있다
     bundle()
     licenses()
+    for document in ("README.md", "STATUS.md", "VALIDATION.md", "ROADMAP.md", "DEV_LOG.md", "CHANGELOG.md"):
+        shutil.copyfile(os.path.join(HERE, document), os.path.join(FOLDER, document))
+    pictures = os.path.join(FOLDER, "docs")
+    os.makedirs(pictures, exist_ok=True)
+    for image in ("dress.png", "nodes.png"):
+        shutil.copyfile(os.path.join(HERE, "docs", image), os.path.join(pictures, image))
     with open(os.path.join(FOLDER, "README.txt"), "w", encoding="utf-8-sig", newline="\r\n") as f:
         f.write(READ_ME)
     check()
+    with open(os.path.join(FOLDER, "dot-cat.exe"), "rb") as exe:
+        digest = hashlib.file_digest(exe, "sha256").hexdigest()
+    with open(os.path.join(FOLDER, "dot-cat.exe.sha256"), "w", encoding="ascii", newline="\n") as manifest:
+        manifest.write(f"{digest}  dot-cat.exe\n")
     pack()

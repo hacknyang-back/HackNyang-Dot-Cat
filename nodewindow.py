@@ -1,5 +1,6 @@
 """[노드] 창: 노드를 더하고, 고치고, 지운다. 접속이 되는 것을 본 뒤에만 설정에 적는다. 비밀번호는 묻지 않는다."""
 import re
+import tkinter as tk
 import threading
 from tkinter import filedialog, messagebox
 
@@ -39,7 +40,7 @@ class NodeWindow:
     def show_list(self, said=""):
         self.fresh()
         ui.label(self.body, "노드 더하기", bold=True)
-        ui.label(self.body, "Claude Code가 도는 컴퓨터를 사용자이름@주소로 적어요. 예: student@192.168.0.10", 8, FAINT, wrap=self.wide)
+        ui.label(self.body, "Claude 또는 Codex가 도는 컴퓨터를 사용자이름@주소로 적어요.", 8, FAINT, wrap=self.wide)
         bar = ui.row(self.body)
         self.address = ui.field(bar)
         self.address.pack(side="left", fill="x", expand=True, padx=(0, 4))
@@ -144,12 +145,22 @@ class NodeWindow:
             self.address = ui.field(self.body, watcher.address)
             self.address.pack(fill="x")
         bar = ui.row(self.body)
+        ui.label(bar, "감시할 AI", side="left")
+        self.engines = {}
+        for engine in config.ENGINES:
+            chosen = self.engines[engine] = tk.BooleanVar(value=engine in watcher.engines)
+            button = tk.Checkbutton(bar, text=engine.capitalize(), variable=chosen, bg=ui.PAPER, font=(ui.FONT, 9))
+            button.pack(side="left")
+            self.buttons.append(button)
+        for engine, provider in watcher.providers.items():
+            ui.label(self.body, f"{engine.capitalize()} · {provider.info}", 8, FAINT, wrap=self.wide)
+        bar = ui.row(self.body)
         self.buttons.append(ui.button(bar, "저장", lambda: self.save(name)))
         if watcher.address:
             self.buttons.append(ui.button(bar, "연결", lambda: self.again(name)))
             self.buttons.append(ui.button(bar, "지우기", lambda: self.remove(name), "right"))
         ui.line(self.body, self.app)
-        ui.label(self.body, "훅", bold=True)
+        ui.label(self.body, "Claude 훅", bold=True)
         ui.label(self.body, "넣으면 답이 끝난 때를 정확히 알아요. 뒤에서 서버가 돌고 있어도 \"다 했어요\"가 떠요. "
                  "먼저 무엇이 바뀌는지 보여 주고, 그다음에 바꿔요.", 8, FAINT, wrap=self.wide)
         bar = ui.row(self.body)
@@ -162,7 +173,11 @@ class NodeWindow:
     def save(self, old):
         watcher = self.app.watchers[old]
         name, address = self.name.get().strip(), self.address.get().strip() if self.address else None
-        if (name, address) == (old, watcher.address):
+        engines = tuple(k for k,v in self.engines.items() if v.get())
+        if not engines:
+            self.tell("감시할 AI를 하나 이상 고르세요.")
+            return
+        if (name, address, engines) == (old, watcher.address, watcher.engines):
             self.tell("바뀐 것이 없어요.")
             return
         others = [{"name": n, "ssh": "taken"} for n in self.app.watchers if n != old]
@@ -176,28 +191,29 @@ class NodeWindow:
             if problem:
                 self.tell(problem)
                 return
-            self.work(address, lambda _: self.changed(old, name, address), "바꾸지 않았어요")
+            self.work(address, lambda _: self.changed(old, name, address, engines), "바꾸지 않았어요")
         else:
-            self.changed(old, name, address)
+            self.changed(old, name, address, engines)
 
-    def changed(self, old, name, address):
+    def changed(self, old, name, address, engines):
         if old not in self.app.watchers:
             return
         if self.app.sending_to(old):
             self.tell("바꾸지 않았어요 — 그 컴퓨터에 글을 보내는 중이에요. 끝난 뒤에 다시 누르세요.")
             return
         try:
-            config.change_node(old, name, address)
+            config.change_node(old, name, address,
+                               engines if engines != self.app.watchers[old].engines else None)
         except (config.ConfigError, OSError, StopIteration) as error:
             self.tell(f"바꾸지 않았어요 — 설정에 적지 못했어요: {error}")
             return
-        self.app.change_machine(old, name, address)
+        self.app.change_machine(old, name, address, engines)
         if self.root.winfo_exists():
             self.show_one(name, "바꿨어요.")
 
     def again(self, name):
         address = self.app.watchers[name].address
-        self.work(address, lambda count: self.tell(f"연결돼요. 지금 세션이 {count}개 있어요."), "연결하지 못했어요")
+        self.work(address, lambda count: self.tell(f"SSH로 연결돼요. 세션은 메인 창에서 확인하세요."), "연결하지 못했어요")
 
     def remove(self, name):
         if not messagebox.askyesno("dot-cat", f"{name}을(를) 냥이 창에서 지울까요?\n\n그 컴퓨터의 세션과 파일은 그대로예요. "
@@ -284,8 +300,7 @@ class NodeWindow:
             return
         self.app.add_machine(name, address)
         if self.root.winfo_exists():
-            self.show_list(f"더했어요: {name}. " + (f"지금 세션이 {count}개 있어요." if count else
-                           "아직 켜진 Claude가 없어요. 그 컴퓨터의 tmux 안에서 claude를 켜면 고양이가 나타나요."))
+            self.show_list(f"더했어요: {name}. 세션을 찾고 있어요.")
 
     def bring(self):
         path = filedialog.askopenfilename(parent=self.root, title="전에 쓰던 config.json",
@@ -300,5 +315,5 @@ class NodeWindow:
             self.tell(f"가져오지 못했어요 — {error}")
             return
         for vm in new:
-            self.app.add_machine(vm["name"], vm["ssh"], vm.get("every"))
+            self.app.add_machine(vm["name"], vm["ssh"], vm.get("every"), vm.get("providers"))
         self.show_list(f"노드 {len(new)}개를 가져왔어요. 원본은 그대로 있어요." if new else "새로 가져올 노드가 없어요.")

@@ -1,5 +1,6 @@
 config.json
 window.json
+*.pre-0.3.0.bak
 dotcat.ico
 libs/
 __pycache__/

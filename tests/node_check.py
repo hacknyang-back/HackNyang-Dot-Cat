@@ -26,7 +26,7 @@ HOME = os.path.expanduser("~")
 SKIP = {  # 여기서 돌리지 않는 것과 그 까닭
     "curl -fsSL https://claude.ai/install.sh | bash": "공식 문서의 설치 명령",
     "claude": "로그인이 있어야 한다", "claude --continue": "로그인이 있어야 한다", "command -v claude": "깔지 않았다",
-    "ssh-keygen -R 192.168.0.10": "이 PC(Windows)의 명령", "ssh-add": "이 PC(Windows)의 명령",
+    "ssh-keygen -R study.example": "이 PC(Windows)의 명령", "ssh-add": "이 PC(Windows)의 명령",
     "Set-Service ssh-agent -StartupType Automatic; Start-Service ssh-agent": "이 PC(Windows)의 명령"}
 
 

@@ -185,8 +185,13 @@ def connect(address, tell):
     except sessions.ProbeError as error:
         if locked and error.setup:
             raise CannotRegister("열쇠에 암호가 걸려 있어 냥이 창이 쓸 수 없어요. [?] 도움말의 '열쇠에 암호가 있을 때'를 보세요")
-        if error.state == "unknown" and "claude" in error.detail:
-            raise CannotRegister(f"SSH는 되는데 {error.detail}. 그 컴퓨터에서 claude가 켜지는지 보세요")
+        if error.state == "unknown":
+            try:
+                if "codex-cli " in remote.wait(node.codex_probe(), sessions.TIMEOUT):
+                    return 0  # Codex만 있는 노드. 연결 뒤 감시기가 실제 세션을 센다.
+            except Exception:
+                pass
+            raise CannotRegister(f"SSH는 되는데 {error.detail}. Claude 또는 Codex 설치를 확인하세요.")
         raise CannotRegister(error.detail)
     except OSError:
         raise CannotRegister("새 터미널을 열지 못했어요")
