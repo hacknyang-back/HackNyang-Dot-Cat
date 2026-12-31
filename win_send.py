@@ -30,10 +30,10 @@ kernel.WriteConsoleInputW.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes
                                       ctypes.POINTER(wintypes.DWORD)]
 
 
-def ready(pid):
+def ready(pid, talk):
     """지금 글을 받을 수 있는가? 허락을 묻는 화면이면 안 된다."""
     s = next((s for s in sessions.ask_here("") if s.pid == pid), None)
-    if s is None or s.block:
+    if s is None or s.block or not talk or s.talk != talk:
         return False
     return s.state == "idle" or (s.state == "busy" and s.turn[:1] in (("done-bg",), ("idle",)))
 
@@ -57,8 +57,8 @@ def write(console, text):
     return kernel.WriteConsoleInputW(console, records, len(chars), written) and written.value == len(chars)
 
 
-def put(pid, text):
-    if not ready(pid):
+def put(pid, text, talk=""):
+    if not ready(pid, talk):
         return "NO not-idle"
     kernel.FreeConsole()
     kernel.SetConsoleCtrlHandler(None, True)
@@ -75,17 +75,17 @@ def put(pid, text):
         return "NO paste-failed"
     time.sleep(0.5)
     # Enter가 아니라 Ctrl+X Enter다. 허락 창에서는 아무 일도 하지 않는다 (sender.py의 4번).
-    if not ready(pid) or someone_else(pid) or not write(console, "\x18") or not write(console, "\r"):
+    if not ready(pid, talk) or someone_else(pid) or not write(console, "\x18") or not write(console, "\r"):
         return "NO not-pressed"
     return "OK"
 
 
-def main(pid):
+def main(pid, talk=""):
     try:
-        print(put(int(pid), sys.stdin.buffer.read().decode("utf-8")))
+        print(put(int(pid), sys.stdin.buffer.read().decode("utf-8"), talk))
     except sessions.ProbeError:
         print("NO not-idle")
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(*sys.argv[1:])

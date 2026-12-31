@@ -4,6 +4,7 @@
 보내기 바로 앞에 VM 안에서 다시 확인하고, 하나라도 어긋나면 아무것도 넣지 않는다.
 """
 import subprocess
+import re
 import unicodedata
 
 import helper
@@ -12,7 +13,7 @@ import sessions
 # $1 = claude의 프로세스 번호, $2 = 글의 바이트 수. 마지막에 "OK"나 "NO 까닭"을 찍는다.
 SCRIPT = sessions.TMUX + r'''
 PATH="$HOME/.local/bin:$HOME/.npm-global/bin:/usr/local/bin:$PATH"
-pid=$1 size=$2 socket=
+pid=$1 size=$2 expected=$3 socket=
 buffer=dot-cat-$$
 no() {
     [ -z "$socket" ] || tmux -S "$socket" delete-buffer -b "$buffer" </dev/null 2>/dev/null   # 글을 남기지 않는다
@@ -28,6 +29,7 @@ ready() {
         /^    "status": "[a-z]+",?$/ { split($0, part, "\""); status = part[4] }
         /^    "sessionId": "[0-9A-Za-z-]+",?$/ { split($0, part, "\""); session = part[4] }
         /^  [}]/ { if (mine) print status, session }')
+    [ -n "$expected" ] && [ "$#" = 2 ] && [ "$2" = "$expected" ] || return 1
     [ "$1" = idle ] && return 0
     # busy라도 훅이 "답은 끝났고 뒤에서 명령만 돈다"고 적었으면 받을 수 있다.
     [ "$1" = busy ] && [ -n "$2" ] && case "$(cat "$HOME/.local/share/dot-cat/state/$2.state" 2>/dev/null)" in
@@ -103,8 +105,18 @@ echo OK
 
 # 이름: (고양이 아래에 보일 짧은 까닭, 어떻게 하면 되는지)
 WHY_NOT = {
+    "overload": ("다른 요청 처리 중", "잠시 후 다시 시도하세요."),
+    "history": ("기록만 있어요", "공유 서버에서 실행을 확인하지 못했어요. 독립 실행 중일 수 있어요."),
+    "version": ("조회만 가능", "공유 서버 0.180.0에서만 예약을 검증했어요."),
+    "read-only": ("조회만 가능", "지원하는 대화인지 확인하지 못했어요."),
+    "approval": ("승인 대기 중", "승인이나 거절은 원래 CLI에서 해 주세요."),
+    "target": ("대상 재확인 실패", "대화 ID, 작업 폴더 또는 현재 상태를 확인하세요."),
+    "size": ("입력 크기 또는 형식", "공백뿐인 글, NUL, UTF-8 512,000바이트 초과는 지원하지 않아요."),
+    "pending": ("이전 전송 확인 중", "중복 방지를 위해 이전 작업 시작을 확인할 때까지 기다려요."),
+    "uncertain": ("등록 여부 미확인", "중복될 수 있어 다시 보내지 않아요. 원래 CLI에서 대기열과 대화를 확인하세요."),
+    "rejected": ("서버가 거절했어요", "원래 CLI에서 대기열과 상태를 확인하세요."),
     # 누르기 전에 알 수 있는 것
-    "waiting": ("답을 기다려요", "[진짜 창 열기]로 가서 답한 뒤에 넣을 수 있어요."),
+    "waiting": ("답을 기다려요", "원래 CLI에서 답한 뒤에 넣을 수 있어요."),
     "busy": ("일하는 중이에요", "끝나면 넣을 수 있어요."),
     "unknown": ("상태를 몰라요", "상태가 다시 보이면 넣을 수 있어요."),
     "lost": ("연결이 끊겼어요", "다시 이어지면 넣을 수 있어요."),
@@ -129,11 +141,19 @@ WHY_NOT = {
 
 def why_not(s):
     """이 세션에 지금 글을 넣을 수 없는 까닭의 이름. 넣을 수 있으면 ""."""
+    if s and s.provider == "codex":
+        if s.history or s.state == "lost":
+            return "history" if s.history else s.state
+        if s.state in (*sessions.WAIT, "unknown"):
+            return s.state
+        if s.block or "queue" not in s.capabilities or s.state not in ("idle", "busy", "done", "failed", "stopped"):
+            return s.block or "read-only"
+        return ""
     if s is not None and s.state in ("lost", "unknown"):
         return s.state
     if s is None or not s.pid:
         return "ended"
-    return s.block or (s.state if s.state in WHY_NOT else "")
+    return s.block or ("read-only" if "send" not in s.capabilities else s.state if s.state in WHY_NOT else "")
 
 
 def clean(text):
@@ -143,17 +163,19 @@ def clean(text):
     return "".join(c for c in text if c in "\n\t" or unicodedata.category(c) != "Cc").strip()
 
 
-def send(node, pid, text):
+def send(node, pid, text, talk):
     """글을 넣고 보내기를 누른다. 성공하면 "", 못 했으면 WHY_NOT의 이름.
 
     성공은 "눌렀다"는 뜻이다. 정말 일하기 시작했는지는 상태를 보고 안다. node가 None이면 이 PC의 세션이다.
     """
+    if not re.fullmatch("[a-zA-Z0-9-]{1,128}", talk or ""):
+        return "target"
     data = clean(text).encode("utf-8")
     try:
         if node:
-            answer = node.run(SCRIPT, str(int(pid)), str(len(data)), data=data)
+            answer = node.run(SCRIPT, str(int(pid)), str(len(data)), talk, data=data)
         else:
-            answer = subprocess.run(helper.command("win_send", str(int(pid))), input=data,
+            answer = subprocess.run(helper.command("win_send", str(int(pid)), talk), input=data,
                                     capture_output=True, timeout=sessions.TIMEOUT,
                                     creationflags=sessions.NO_WINDOW).stdout.decode("utf-8", "replace")
     except sessions.ProbeError:

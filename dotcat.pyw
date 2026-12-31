@@ -1,4 +1,4 @@
-"""dot-cat: 여러 컴퓨터의 Claude Code 세션을 도트 고양이로 보여 주는 작은 창.
+"""dot-cat: 여러 컴퓨터의 Claude Code와 Codex 세션을 도트 고양이로 보여 주는 작은 창.
 
 켜는 법 (PowerShell): Start-Process pythonw dotcat.pyw
 """
@@ -16,7 +16,7 @@ import threading
 import time
 import tkinter as tk
 from ctypes import wintypes
-from tkinter import messagebox
+from tkinter import messagebox, ttk
 
 import config
 import doorbell
@@ -29,84 +29,22 @@ from dresswindow import DressWindow
 from helpwindow import HelpWindow
 from looks import Looks
 from nodewindow import NodeWindow
+from providers import Watcher
 from toast import Toaster
 from ui import FAINT, FONT, INK, PAPER
 
 TICK = 600                       # 밀리초. 그림 두 장을 번갈아 보이는 간격
 BUBBLE = {"waiting": "#ffd166", "done": "#b7e4c7", "stopped": "#f4b6b0"}  # 말풍선을 띄우는 상태와 색
+BUBBLE.update(approval=BUBBLE["waiting"], failed=BUBBLE["stopped"])
 GOOD, BAD = BUBBLE["done"], BUBBLE["stopped"]
 EVERY = 2                        # 초. 상태를 읽는 간격
-REST = 10                        # 초. 계속 닿지 않는 컴퓨터를 두드리는 간격
 SEND_WAIT = 12                   # 초. 보낸 뒤 일하기 시작하는 것을 이만큼 기다려 본다
-
-
-class Watcher(threading.Thread):
-    """컴퓨터 한 대를 맡아 정해진 간격으로 상태를 읽는다. 결과는 큐로만 넘긴다.
-
-    컴퓨터마다 스레드가 따로라서 한 대가 느리거나 꺼져도 나머지는 기다리지 않는다.
-    """
-
-    def __init__(self, name, address, every, results, nudge):
-        super().__init__(daemon=True)
-        self.machine, self.address, self.every, self.results, self.nudge = name, address, every, results, nudge
-        self.node = None                     # SSH 접속. 이 PC면 None
-        self.stopped = False
-        self.wake = threading.Event()
-        self.due = time.monotonic() + 60     # 이때까지 소식이 없으면 보이는 상태를 믿을 수 없다
-        if address:
-            try:
-                import remote                # 노드가 있을 때만 SSH 라이브러리를 읽는다
-                self.node = remote.Node(name, address)
-            except ImportError:
-                pass
-
-        self.source = self.node or (Missing() if address else sessions.Here(name))
-
-    def rename(self, name):
-        self.machine = self.source.machine = name
-        self.source.last = None              # 옛 이름으로 읽어 둔 것은 버린다
-
-    def stop(self):
-        """이 컴퓨터를 그만 본다. 이미 읽는 중이던 결과는 화면 쪽에서 버린다."""
-        self.stopped = True
-        self.wake.set()
-        if self.node:
-            self.node.close()
-
-    def run(self):
-        failures = 0
-        while not self.stopped:
-            self.wake.clear()
-            try:
-                self.results.put((self, self.source.ask(), None))
-                failures = 0
-            except Exception as error:       # 모르는 오류로 스레드가 죽으면 옛 상태가 영영 남는다
-                if not isinstance(error, sessions.ProbeError):
-                    error = sessions.ProbeError("unknown", f"냥이 안에서 오류가 났어요 ({type(error).__name__})")
-                self.results.put((self, None, error))
-                failures += 1
-            self.nudge()
-            # 한 번 끊긴 것은 곧 다시 잇고, 계속 안 되는 컴퓨터는 자꾸 두드리지 않는다.
-            pause = REST if failures > 1 else self.every
-            self.due = time.monotonic() + pause + sessions.TIMEOUT + 5
-            if not self.stopped:
-                self.wake.wait(pause)
-        if self.node:
-            self.node.close()                # 멈추라고 한 뒤에 다시 이었을 수 있다
-
-
-class Missing:
-    """asyncssh가 없을 때 노드의 자리를 지킨다."""
-    machine = last = None
-
-    def ask(self):
-        raise sessions.ProbeError("unknown", "asyncssh를 깔아야 해요 (README)")
 
 
 class App:
     def __init__(self, settings, place=None):
         self.root = tk.Tk()
-        self.root.title("dot-cat")
+        self.root.title(f"dot-cat {config.VERSION}")
         self.root.configure(bg=PAPER)
         self.unit = self.root.winfo_fpixels("1i") / 96   # 화면 배율 (150%면 1.5)
         self.dot = max(2, round(2.6 * self.unit))        # 고양이 점 하나의 크기
@@ -114,6 +52,7 @@ class App:
         self.images, self.frame, self.layout, self.names = {}, 0, None, {}
         self.seats = {}        # 그림의 꼬리표 -> 거기 앉은 고양이
         self.windows = {}      # (컴퓨터, key) -> 열린 CatWindow
+        self.jobs = threading.BoundedSemaphore(8)
         self.heard = False     # 컴퓨터 하나라도 답했는가. 그 전에는 고양이가 없다고 말하지 않는다
         self.looks = Looks()   # 사용자가 고른 이름, 털색, 옷
         self.others = {}       # 하나씩만 여는 창들: 이름 -> 창
@@ -122,7 +61,8 @@ class App:
         self.marks = {}        # (컴퓨터, key) -> 고양이가 잠깐 할 말: (색, 큰 말, 작은 말, 그만할 때)
 
         local = settings.get("local", {})
-        self.results = queue.Queue()   # 일꾼 스레드 -> 화면: 읽은 상태
+        self.receipts = {}     # UI에서 아직 시작을 확인하지 못한 Codex 요청
+        self.results = queue.Queue(maxsize=256)   # 일꾼 스레드 -> 화면: 읽은 상태
         self.calls = queue.Queue()     # 일꾼 스레드 -> 화면: 대신 불러 줄 함수
         self.watchers, self.trackers = {}, {}
 
@@ -138,6 +78,18 @@ class App:
         tk.Button(bar, text="노드", font=(FONT, 8), command=self.open_nodes).pack(side="right")
         tk.Button(bar, text=" ? ", font=(FONT, 8), command=self.open_help).pack(side="right")
         self.summary.pack(side="left", padx=6)      # 단추 뒤에 놓아야 창이 좁을 때 단추가 아니라 이 글이 잘린다
+        filters = tk.Frame(self.root, bg=PAPER)
+        filters.pack(fill="x", padx=6, pady=(0, 3))
+        self.scope, self.engine = tk.StringVar(value="모든 노드"), tk.StringVar(value="모든 AI")
+        self.history = tk.BooleanVar(value=False)
+        for variable, values in ((self.scope, ["모든 노드", "Windows", "VM"]),
+                                 (self.engine, ["모든 AI", "Claude", "Codex"])):
+            select = ttk.Combobox(filters, textvariable=variable, width=9, state="readonly", values=values,
+                                  font=(FONT, 8))
+            select.pack(side="left", padx=(0, 4))
+            select.bind("<<ComboboxSelected>>", lambda _: self.redraw())
+        tk.Checkbutton(filters, text="Codex 기록", variable=self.history, command=self.toggle_history,
+                       bg=PAPER, activebackground=PAPER, font=(FONT, 8)).pack(side="left")
         self.shelf = tk.Frame(self.root, bg=PAPER)  # 고양이가 앉는 자리
         self.shelf.pack(fill="both", expand=True)
         self.scroll = tk.Scrollbar(self.shelf)
@@ -165,18 +117,25 @@ class App:
         self.bell = doorbell.Doorbell(lambda: self.calls.put(self.come_forward), self.toast_clicked)
         self.toaster = Toaster(int(self.root.wm_frame(), 16), self.bell.window)
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
-        self.add_machine(local.get("name", "내 PC"), None, local.get("every"))
+        self.add_machine(local.get("name", "내 PC"), None, local.get("every"), local.get("providers"))
         for vm in settings.get("vms", []):
-            self.add_machine(vm["name"], vm["ssh"], vm.get("every"))
+            self.add_machine(vm["name"], vm["ssh"], vm.get("every"), vm.get("providers"))
         self.tick()
 
     def nodes(self):
         """이 PC가 아닌 컴퓨터들."""
         return [{"name": name, "ssh": w.address} for name, w in self.watchers.items() if w.address]
 
-    def add_machine(self, name, address, every=None):
+    def toggle_history(self):
+        for watcher in self.watchers.values():
+            watcher.history(self.history.get())
+        self.redraw()
+
+    def add_machine(self, name, address, every=None, engines=None):
         self.trackers[name] = sessions.Tracker(name)
-        self.watchers[name] = Watcher(name, address, every or EVERY, self.results, self.nudge)
+        self.watchers[name] = Watcher(name, address, every or EVERY, self.results, self.nudge,
+                                      engines or config.ENGINES)
+        self.watchers[name].history(self.history.get())
         self.watchers[name].start()
 
     def sending_to(self, name):
@@ -189,20 +148,25 @@ class App:
         for id in [id for id in self.windows if id[0] == name]:
             self.windows[id].close()
 
-    def change_machine(self, old, name, address):
+    def change_machine(self, old, name, address, engines=None):
         """이름이나 주소를 바꾼다. 답 창은 닫지만 쓰던 글과 알던 상태는 남는다."""
         self.close_windows(old)
         self.drafts = {((name, id[1]) if id[0] == old else id): text for id, text in self.drafts.items()}
+        self.receipts = {((name, key) if n == old else (n, key)): val for (n, key), val in self.receipts.items()}
         self.marks = {((name, id[1]) if id[0] == old else id): mark for id, mark in self.marks.items()}
         self.trackers = {(name if n == old else n): t for n, t in self.trackers.items()}
         self.watchers = {(name if n == old else n): w for n, w in self.watchers.items()}
         self.trackers[name].rename(name)
         self.looks.rename(old, name)
         watcher = self.watchers[name]
-        if address != watcher.address:
+        if address != watcher.address or engines and tuple(engines) != watcher.engines:
             watcher.stop()
-            self.watchers[name] = Watcher(name, address, watcher.every, self.results, self.nudge)
-            self.watchers[name].start()
+            if address != watcher.address:
+                # 주소가 다른 기기에 이전 대화의 초안이 넘어가면 안 된다.
+                for memory in self.drafts, self.receipts, self.marks:
+                    for key in [k for k in memory if k[0] == name]:
+                        del memory[key]
+            self.add_machine(name, address, watcher.every, engines or watcher.engines)
         else:
             watcher.rename(name)
         self.redraw()
@@ -211,7 +175,7 @@ class App:
         self.close_windows(name)
         self.watchers.pop(name).stop()
         del self.trackers[name]
-        for memory in self.drafts, self.marks:
+        for memory in self.drafts, self.marks, self.receipts:
             for id in [id for id in memory if id[0] == name]:
                 del memory[id]
         self.redraw()
@@ -290,11 +254,15 @@ class App:
             self.canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
 
     def quit(self):
+        for window in list(self.windows.values()):
+            window.close()
         for watcher in self.watchers.values():
-            if watcher.node:
-                watcher.node.close()
+            watcher.stop()
         self.toaster.close()
         self.bell.close()
+        self.bell.shown = self.bell.toast_clicked = None
+        self.images.clear()
+        self.others.clear()
         self.root.destroy()
 
     def come_forward(self):
@@ -335,28 +303,35 @@ class App:
         while not self.calls.empty():
             self.calls.get()()
         while not self.results.empty():
-            watcher, found, error = self.results.get()
+            watcher, engine, found, error = self.results.get()
             if self.watchers.get(watcher.machine) is not watcher:
-                continue  # 그 사이에 지웠거나 주소를 바꿨다
+                continue
             if found and any(c.machine != watcher.machine for c in found):
-                watcher.source.last = None
-                continue  # 이름을 바꾸기 전에 읽은 것이다
+                watcher.wakes[engine].set()
+                continue
             tracker = self.trackers[watcher.machine]
             before = tracker.cats
             changed |= not self.heard
             self.heard = True
-            if error:
-                tracker.fail(error)
+            if error and (error.state == "lost" or any(s.provider == engine for s in before.values())):
+                tracker.fail(error, engine)
             else:
-                news += tracker.update(found)
+                news += tracker.update(found or [], engine)
             changed |= tracker.cats != before
+            if engine == "codex":
+                confirmed = watcher.providers[engine].confirmed
+                while confirmed:
+                    key, outcome = confirmed.pop(0)
+                    self.codex_result((watcher.machine, key), outcome)
         self.notify(news)
         now = time.monotonic()
         for name, watcher in self.watchers.items():
-            if now > watcher.due:  # PC가 자다 깼거나 읽는 스레드가 멈췄다. 옛 상태를 보여 주지 않는다
-                before = self.trackers[name].cats
-                self.trackers[name].fail(sessions.ProbeError("unknown", "소식이 끊겼어요"))
-                changed |= self.trackers[name].cats != before
+            for engine, due in watcher.due.items():
+                if now > due:
+                    before = self.trackers[name].cats
+                    self.trackers[name].fail(sessions.ProbeError("unknown", "소식이 끊겼어요"), engine)
+                    watcher.wakes[engine].set()
+                    changed |= self.trackers[name].cats != before
         self.check_sent(now)
         for id, mark in list(self.marks.items()):
             if now > mark[3]:
@@ -377,7 +352,7 @@ class App:
             return
         self.names = sessions.folder_names(self.cats())
         self.canvas.yview_moveto(0)  # 소식이 있는 고양이는 맨 앞에 있다
-        said = [(f"{s.machine} · {self.called(s)}", sessions.LABEL[s.state] + (f" {s.detail}" if s.detail else ""))
+        said = [(f"{s.machine} · {s.engine} · {self.called(s)}", sessions.LABEL[s.state] + (f" {s.detail}" if s.detail else ""))
                 for s in news]
         if len(news) == 1:
             self.toaster.show(*said[0], (news[0].machine, news[0].key))
@@ -385,6 +360,18 @@ class App:
             self.toaster.show(f"고양이 {len(news)}마리의 소식", "\n".join(f"{who} — {what}" for who, what in said))
 
     # ---- 글 넣기 ----
+
+    def background(self, function, *args):
+        if not self.jobs.acquire(blocking=False):
+            return False
+
+        def run():
+            try:
+                function(*args)
+            finally:
+                self.jobs.release()
+        threading.Thread(target=run, daemon=True).start()
+        return True
 
     def is_sending(self, id):
         return id in self.sending
@@ -394,24 +381,67 @@ class App:
 
     def deliver(self, s, words):
         id = s.machine, s.key
+        if (self.trackers[s.machine].cats.get(s.key) != s or sender.why_not(s)
+                or self.is_sending(id) or id in self.receipts):
+            return
+        if s.provider == "codex":
+            self.receipts[id] = ("sending", words)
         self.sending[id], before = words, self.trackers[s.machine].worked[s.key]
         self.say(id, PAPER, "넣는 중…", "", 60)
-        node = self.watchers[s.machine].node
+        provider = self.watchers[s.machine].providers[s.provider]
 
         def work():  # 일꾼 스레드. tkinter는 화면 스레드에서만 만져야 하므로 결과는 큐로 넘긴다
             try:
-                why = sender.send(node, s.pid, words)
+                why = provider.send(s, words)
             except Exception:  # 여기서 스레드가 죽으면 "넣는 중…"에 영영 멈춘다
-                why = "no-answer"
-            self.calls.put(lambda: self.delivered(id, why, words, before))
-        threading.Thread(target=work, daemon=True).start()
+                why = "uncertain" if s.provider == "codex" else "no-answer"
+            if s.provider == "codex":
+                self.calls.put(lambda: self.codex_result(id, why, True))
+            else:
+                self.calls.put(lambda: self.delivered(id, why, words, before))
+        if not self.background(work):
+            self.receipts.pop(id, None)
+            self.give_up(id, "overload", words)
+
+    def codex_result(self, id, result, reply=False):
+        if reply:
+            self.sending.pop(id, None)
+        if id not in self.receipts:
+            return
+        previous, words = self.receipts[id]
+        if previous == "queued" and result != "started":
+            return
+        window = self.windows.get(id)
+        if result not in ("queued", "started", "uncertain"):
+            del self.receipts[id]
+            self.give_up(id, result, words)
+            return
+        if result == "uncertain":
+            self.receipts[id] = (result, words)
+            self.say(id, BAD, "등록 미확인", "재전송 안 함", 600)
+            if not window:
+                self.drafts.setdefault(id, words)
+            return
+        if self.drafts.get(id) == words:
+            del self.drafts[id]
+        if window and previous != "queued":
+            window.sent(words)
+        if result == "started":
+            del self.receipts[id]
+            self.say(id, GOOD, "시작 확인", "", 6)
+            if window:
+                window.note.config(text="보낸 글과 같은 ID로 작업을 시작했어요.")
+        else:
+            self.receipts[id] = ("queued", "")
+            self.say(id, GOOD, "예약 등록됨", "시작 확인 중", 6)
+        self.watchers[id[0]].wakes["codex"].set()
 
     def delivered(self, id, why, words, before):
         if why:
             self.give_up(id, why, words)
         else:
             self.sending[id] = before, time.monotonic() + SEND_WAIT, words
-            self.watchers[id[0]].wake.set()
+            self.watchers[id[0]].wakes["claude"].set()
 
     def check_sent(self, now):
         """보낸 세션이 정말 일하기 시작했는지 본다. 봤을 때만 "들어갔어요"라고 한다."""
@@ -431,19 +461,20 @@ class App:
                 s = self.trackers[id[0]].cats.get(id[1])
                 self.give_up(id, "no-answer" if s is None or s.state in ("lost", "unknown") else "no-start", words)
             else:
-                self.watchers[id[0]].wake.set()  # 확인하는 동안만 자주 읽는다
+                self.watchers[id[0]].wakes["claude"].set()  # 확인하는 동안만 자주 읽는다
 
     def give_up(self, id, why, words):
         """못 넣었다. 글은 칸에 남기고 까닭을 알린다."""
         self.sending.pop(id, None)
         short, how = sender.WHY_NOT[why]
-        self.say(id, BAD, "못 넣었어요", short, 600)
+        action = "전송 미확인" if why in ("no-answer", "no-start") else "못 넣었어요"
+        self.say(id, BAD, action, short, 600)
         if id in self.windows:
-            self.windows[id].note.config(text=f"못 넣었어요 — {short}. {how}")
+            self.windows[id].note.config(text=f"{action} — {short}. {how}")
         else:
             newer = self.drafts.get(id, "")
             self.drafts[id] = words if newer in ("", words) else f"{words}\n\n{newer}"
-            self.toaster.show(f"{id[0]} · 못 넣었어요", f"{short}. {how}", id)
+            self.toaster.show(f"{id[0]} · {action}", f"{short}. {how}", id)
 
     def say(self, id, color, big, small, seconds):
         self.marks[id] = color, big, small, time.monotonic() + seconds
@@ -453,6 +484,12 @@ class App:
 
     def cats(self):
         return [s for tracker in self.trackers.values() for s in tracker.cats.values()]
+
+    def visible(self):
+        return [s for s in self.cats()
+                if (self.scope.get() == "모든 노드" or
+                    self.scope.get() == ("VM" if self.watchers[s.machine].address else "Windows"))
+                and self.engine.get() in ("모든 AI", s.engine) and (self.history.get() or not s.history)]
 
     def image(self, state, frame, fur_color, wear):
         key = state, frame, fur_color, wear
@@ -475,14 +512,28 @@ class App:
 
     def redraw(self):
         """고양이 목록이 바뀌었을 때만 부른다. 평소에는 그림만 바꾼다."""
-        cats, c = sessions.in_order(self.cats()), self.canvas
-        self.names = sessions.folder_names(cats)
+        cats, c = sessions.in_order(self.visible()), self.canvas
+        self.names = sessions.folder_names(self.cats())
         c.delete("all")
         self.layout, self.seats = [], {}
         columns = max(1, c.winfo_width() // self.cell_w)
         y = 0
-        for start in range(0, len(cats), columns):  # 한 줄씩. 이름이 긴 고양이가 있으면 그 줄만 높아진다
-            row = range(start, min(start + columns, len(cats)))
+        # 긴급 상태가 있는 노드부터, 각 노드 안에서는 기다리는 고양이부터.
+        groups = {}
+        for s in cats:
+            groups.setdefault(s.machine, []).append(s)
+        cats = [s for group in groups.values() for s in group]
+        rows = []
+        offset = 0
+        for group in groups.values():
+            end = offset + len(group)
+            rows.extend(range(start, min(start + columns, end)) for start in range(offset, end, columns))
+            offset = end
+        for row in rows:
+            start = row.start
+            if start and cats[start-1].machine != cats[start].machine:
+                c.create_line(self.px(6), y, c.winfo_width()-self.px(6), y, fill="#ddd3c4")
+                y += self.px(4)
             for i in row:
                 self.draw_cat(cats[i], f"cat{i}", (i - start) * self.cell_w + self.cell_w // 2)
             up = min(c.bbox(f"cat{i}")[1] for i in row)
@@ -492,13 +543,12 @@ class App:
             y += down - up + self.px(12)
         if not cats and self.heard:
             c.create_text(c.winfo_width() // 2, self.px(66), width=c.winfo_width() - self.px(40), justify="center",
-                          fill=INK, font=(FONT, 9), text="아직 고양이가 없어요.\n\n이 PC에서 Claude Code를 켜거나, [노드]에서 다른 "
-                          "컴퓨터를 더하세요. 처음이면 [?]를 누르세요.")
+                          fill=INK, font=(FONT, 9), text="아직 고양이가 없어요.\n\n필터와 [노드] 설정을 확인하세요.\n공유 서버 밖의 Codex는 [Codex 기록]에서 찾아보세요.")
         if max(y, self.px(140)) != self.cats_h:
             self.cats_h = max(y, self.px(140))
             self.root.after_idle(self.settle)
         count = {state: sum(s.state == state for s in cats) for state in sessions.ORDER}
-        self.summary.config(text=f"답 기다림 {count['waiting']} · 다 함 {count['done']} · 일함 {count['busy']}")
+        self.summary.config(text=f"답 기다림 {count['waiting']+count['approval']} · 다 함 {count['done']} · 일함 {count['busy']}")
 
     def draw_cat(self, s, tag, x):
         """고양이 하나를 그림의 위쪽이 0이 되게 그린다. 말은 그 위로, 이름은 그 아래로 자란다."""
@@ -509,7 +559,7 @@ class App:
                                            justify="center", width=self.cell_w - self.px(8), tags=(tag, *tags))
         paint, big = BUBBLE.get(s.state), sessions.LABEL[s.state]
         small = s.detail if s.state in (*BUBBLE, "idle", "unknown") else ""  # 끊긴 까닭은 누르면 보인다
-        if id in self.marks:
+        if id in self.marks and s.state not in (*sessions.WAIT, "lost", "failed"):
             paint, big, small, _ = self.marks[id]
         y, color = -self.px(9), INK if paint else FAINT
         if small:
@@ -525,9 +575,11 @@ class App:
         self.layout.append((item, s.state, fur, wear))
         y = sprites.SIZE * self.dot + self.px(1)
         why = sender.why_not(s)
-        can = f"✕ {sender.WHY_NOT[why][0]}" if why else "✎ 글 넣기"
+        can = f"✕ {sender.WHY_NOT[why][0]}" if why else ("✎ 보내기 (예약)" if s.state == "busy" else "✎ 글 넣기")
+        if id in self.receipts:
+            can = {"sending":"넣는 중", "queued":"등록 · 시작 미확인", "uncertain":"등록 미확인"}[self.receipts[id][0]]
         folder = self.names[id] if look["name"] else ""   # 이름을 지어 줘도 어느 폴더인지는 보인다
-        for text, color, size in (s.machine, FAINT, 9), (self.called(s), INK, 9), (folder, FAINT, 7), (can, FAINT, 7):
+        for text, color, size in (f"{s.machine} · {s.engine}", "#226968" if s.provider == "codex" else "#96532b", 8), (self.called(s), INK, 9), (folder, FAINT, 7), (can, FAINT, 7):
             if text:
                 y = self.canvas.bbox(write(y, text, color, size))[3]
         self.seats[tag] = s

@@ -16,9 +16,12 @@ EXCHANGES = "curve25519-sha256", "ecdh-sha2-nistp256", "diffie-hellman-group14-s
 
 
 def check_ssh():
+    import ipaddress
+    import socket
     import remote
     import sessions
     asyncssh, kept = remote.asyncssh, dict(remote.CONNECT)
+    loopback = str(ipaddress.IPv4Address(socket.INADDR_LOOPBACK))
     mine = asyncssh.generate_private_key("ssh-ed25519")
 
     class Server(asyncssh.SSHServer):
@@ -34,13 +37,13 @@ def check_ssh():
 
     def visit(kind, cipher, exchange, known=True):
         host = asyncssh.generate_private_key(kind)
-        server = remote.wait(asyncssh.listen("127.0.0.1", 0, server_factory=Server, server_host_keys=[host],
+        server = remote.wait(asyncssh.listen(loopback, 0, server_factory=Server, server_host_keys=[host],
                                              process_factory=answer), 10)
         port = server.sockets[0].getsockname()[1]
-        line = f"[127.0.0.1]:{port} {host.export_public_key().decode()}".encode()
+        line = f"[{loopback}]:{port} {host.export_public_key().decode()}".encode()
         remote.CONNECT.update(port=port, client_keys=[mine], config=None, agent_path=None, encryption_algs=[cipher],
                               kex_algs=[exchange], known_hosts=line if known else b"")
-        node = remote.Node("check", "check@127.0.0.1")
+        node = remote.Node("check", f"check@{loopback}")
         try:
             return node.run("echo", "안녕")
         finally:
@@ -79,11 +82,15 @@ def check_window():
 
 
 def check_parts():
+    import codex_rpc
+    import providers  # noqa: F401
     import hooks
     import realwindow  # noqa: F401
     import win_send  # noqa: F401
     assert b"def with_ours" in hooks.source()   # 노드에 훅을 넣을 때 이 파일을 그대로 보낸다
-    return "훅 파일, 글 넣기, 진짜 창 찾기"
+    assert os.path.isfile(os.path.join(config.HERE, "codex_history.py"))
+    assert "thread/queue/add" in codex_rpc.METHODS
+    return "훅 파일, 글 넣기, 진짜 창 찾기, Codex WebSocket 및 기록 모듈"
 
 
 def main(path=None):

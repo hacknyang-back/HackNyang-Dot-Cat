@@ -102,6 +102,7 @@ def fur_for(name):
 
 
 def draw(state, frame, wear=""):
+    state = {"approval": "waiting", "failed": "stopped"}.get(state, state)
     """점 글자의 24x24 목록."""
     rows = [list(half + half[::-1]) for half in HEAD + BODY]
     rows += [["."] * SIZE for _ in range(SIZE - len(rows))]
