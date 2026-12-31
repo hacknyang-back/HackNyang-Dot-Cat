@@ -262,3 +262,56 @@ class StateTest(unittest.TestCase):
                                      ("모든 노드","모든 AI",3),("VM","Claude",1)]:
             app.scope, app.engine = SimpleNamespace(get=lambda:scope), SimpleNamespace(get=lambda:engine)
             self.assertEqual(len(module.App.visible(app)), count)
+
+
+class DiscoveryTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(dir=safe.HOME)
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        self.enterContext(patch.dict(os.environ, APPDATA=str(root), CODEX_HOME=str(root/".codex")))
+        self.which = self.enterContext(patch("codex_provider.shutil.which", return_value=None))
+        self.run = self.enterContext(patch("codex_provider.subprocess.run"))
+        self.run.return_value.returncode = 0
+        self.run.return_value.stdout = b"codex-cli 0.180.0\n"
+        self.shim = root/"npm/codex.cmd"
+        self.shim.parent.mkdir()
+        self.client = cx.Codex("Windows", None, lambda: None)
+
+    def test_npm_without_path_or_node(self):
+        self.shim.touch()
+        native = (self.shim.parent/"node_modules/@openai/codex/node_modules/@openai/"
+                  "codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe")
+        native.parent.mkdir(parents=True)
+        native.touch()
+        self.assertEqual(self.client.ask(), [])
+        self.assertEqual(self.run.call_args.args[0], [str(native), "--version"])
+        self.assertEqual(self.client.path, str(native))
+        self.assertIn("공유 소켓 미확인", self.client.info)
+
+    def test_missing_cli(self):
+        self.assertEqual(self.client.ask(), [])
+        self.assertIn("CLI 미감지", self.client.info)
+        self.run.assert_not_called()
+
+    def test_failed_cli(self):
+        self.shim.touch()
+        self.run.side_effect = OSError()
+        self.assertEqual(self.client.ask(), [])
+        self.assertIn("CLI 실행 실패", self.client.info)
+
+    def test_rejected_proxy_with_history(self):
+        self.shim.touch()
+        socket = self.client.home/"app-server-control/app-server-control.sock"
+        socket.parent.mkdir(parents=True)
+        socket.touch()
+        self.client.show_history = True
+        with patch.object(self.client, "scan", new=lambda: None), patch("remote.wait", side_effect=ConnectionError):
+            self.assertEqual(self.client.ask(), [])
+        self.assertIn("서버 미연결", self.client.info)
+
+    def test_history_does_not_duplicate_live(self):
+        self.client.history_rows = [(A, "a"), (A, "a"), (B, "b"), (B, "b")]
+        self.client.next_history = time.monotonic()+10
+        rows = self.client.recent([cat()])
+        self.assertEqual([(s.talk, sender.why_not(s)) for s in rows], [(B, "history")])

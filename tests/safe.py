@@ -9,9 +9,10 @@ import shutil
 import sys
 import tempfile
 
-HOME = tempfile.mkdtemp(prefix="dot-cat-test-")
+HOME = tempfile.mkdtemp(prefix="dc-", dir=os.environ.get("DOTCAT_TEST_ROOT"))
 atexit.register(shutil.rmtree, HOME, ignore_errors=True)
-os.environ.update(USERPROFILE=HOME, HOME=HOME, LOCALAPPDATA=os.path.join(HOME, "AppData", "Local"))
+os.environ.update(USERPROFILE=HOME, HOME=HOME, APPDATA=os.path.join(HOME, "AppData", "Roaming"),
+                  LOCALAPPDATA=os.path.join(HOME, "AppData", "Local"))
 os.environ.pop("SSH_AUTH_SOCK", None)
 os.environ.update(CODEX_HOME=os.path.join(HOME, ".codex"), CLAUDE_CONFIG_DIR=os.path.join(HOME, ".claude"))
 HERE = os.path.dirname(os.path.abspath(__file__))

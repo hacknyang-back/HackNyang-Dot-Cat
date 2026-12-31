@@ -131,12 +131,31 @@ class Codex:
         self.confirmed = []
 
     def executable(self):
-        self.path = shutil.which("codex.exe") or shutil.which("codex.cmd") or ""
-        if not self.path:
-            return ""
-        p = subprocess.run([self.path, "--version"], stdin=-3, stdout=-1, stderr=-3,
-                           timeout=6, creationflags=sessions.NO_WINDOW)
-        return p.stdout[:100].decode("ascii", "ignore").strip()
+        # GUI에서 npm이나 node가 PATH에 없을 수 있다. 버전 검사와 proxy에 같은 파일을 쓴다.
+        from codex_rpc import executable
+        self.path = ""
+        candidates = [shutil.which("codex.exe"), shutil.which("codex.cmd")]
+        roaming = os.environ.get("APPDATA")
+        if roaming and Path(roaming).is_absolute():
+            shim = Path(roaming)/"npm/codex.cmd"
+            if shim.is_file():
+                candidates.append(str(shim))
+        seen = set()
+        for candidate in filter(None, candidates):
+            path = executable(candidate)
+            if path in seen:
+                continue
+            seen.add(path)
+            self.path = path
+            try:
+                result = subprocess.run([path, "--version"], stdin=-3, stdout=-1, stderr=-3,
+                                        timeout=4, creationflags=sessions.NO_WINDOW)
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            report = result.stdout[:100].decode("ascii", "ignore").strip()
+            if result.returncode == 0 and re.match(r"^codex-cli [\w.+-]+", report):
+                return report
+        return ""
 
     def ask(self):
         now = time.monotonic()
@@ -150,13 +169,18 @@ class Codex:
                 match = re.search(r"^codex-cli ([\w.+-]+)", report, re.M)
                 self.version = match[1] if match else ""
                 self.socket = "socket" in report.splitlines()
-                self.next_probe = now + (15 if self.node else 120)
+                self.next_probe = now + (15 if self.node or not self.version else 120)
             if not self.node:
                 self.socket = (self.home/"app-server-control/app-server-control.sock").exists()
             if not self.socket or not self.version:
-                self.info = (self.version + " · 공유 서버 미확인" if self.version else "CLI 미감지")
+                if self.version:
+                    self.info = f"CLI {self.version} · 공유 소켓 미확인 · 같은 계정의 CODEX_HOME 확인"
+                elif self.path:
+                    self.info = "CLI 실행 실패 · codex --version과 npm 설치 확인"
+                else:
+                    self.info = "CLI 미감지 · 설치와 PATH 확인"
                 if self.cache and not self.show_history:
-                    raise ProbeError("unknown", "공유 서버 연결 확인 불가")
+                    raise ProbeError("unknown", self.info)
                 return self.recent([]) if self.show_history else []
         import remote
         try:
@@ -165,10 +189,10 @@ class Codex:
             raise
         except Exception:
             self.next_probe = 0
+            self.info = f"CLI {self.version} · 서버 미연결 · 공유 서버와 proxy 지원 확인"
             if self.show_history:
-                self.info = "공유 서버 응답 미확인 · 기록만"
                 return self.recent([])
-            raise ProbeError("unknown", "Codex 공유 서버 응답 미확인")
+            raise ProbeError("unknown", self.info)
         return active + (self.recent(active) if self.show_history else [])
 
     def offline(self, target=""):
@@ -278,6 +302,8 @@ class Codex:
                 found.append(s)
             self.cache = {k:v for k,v in self.cache.items() if k in ids}
             await self.check_receipts(rpc, ids)
+            if not found:
+                self.info += " · 공유 대화 없음 · 독립 실행은 감지 불가"
             return found
         except (ConnectionError, asyncio.TimeoutError, asyncio.CancelledError):
             await rpc.close()

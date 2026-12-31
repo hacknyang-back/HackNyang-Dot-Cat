@@ -253,3 +253,14 @@ Claude 훅이 없는 노드의 한계
 
 라이선스는 [Apache-2.0](LICENSE)입니다. 고양이는 직접 그렸습니다. SSH는 [asyncssh](https://github.com/ronf/asyncssh)(EPL-2.0 또는 GPL-2.0 이상)를 씁니다. Codex 연결은 [websockets](https://github.com/python-websockets/websockets)를 사용합니다.
 zip에는 asyncssh, websockets, cryptography, Python, Tcl/Tk 등이 함께 들어 있고, 그 라이선스는 zip 안의 `licenses` 폴더에 있습니다.
+
+## Windows Codex 감지 수정 시험판
+
+기존 폴더를 덮어쓰지 말고 새 폴더에 풀어 주세요. 이 시험판 역시 기본 설정 폴더는 기존판과 같습니다.
+[노드] → [고치기]에서 연결을 확인하세요.
+
+- CLI 미감지 또는 실행 실패 시 같은 계정의 PowerShell에서 `Get-Command codex.cmd`와 `codex --version`을 확인하세요. GUI는 PATH와 기본 npm 설치 위치를 확인하고 버전 검사와 proxy에 동일한 실행 파일을 사용합니다.
+- 소켓 미확인 시 계정과 CODEX_HOME이 같은지 확인하세요. 서버 미연결은 소켓이 있어도 공식 proxy가 응답하지 않는 경우 등을 포함합니다. 소켓을 삭제하거나 기존 작업을 중단하지 마세요.
+- 0.180.0에서 공유 서버가 없을 때만 `codex app-server --listen unix://`를 실행하고, 다른 창에서 **새 작업**을 `codex --remote unix://`로 시작할 수 있습니다. 기존 공유 서버가 있으면 새 서버가 필요 없습니다.
+- 이 도구는 기본 제어 소켓에 연결합니다. 별도 소켓, 다른 홈, 독립 실행(`--no-daemon`)의 작업은 이 서버에서 확인할 수 없습니다. 기록만으로는 작동 여부를 판단하거나 전송하지 않습니다. 기존 작업이 열려 있다면 중복 재개하지 마세요.
+- 검증된 서버 0.180.0에서만 예약합니다. 승인과 질문은 원래 창에서 처리하세요.

@@ -36,10 +36,15 @@ def executable(path):
     # npm의 cmd → node → codex.exe 체인을 상주시킬 필요가 없는 설치본.
     file = Path(path)
     if file.name.lower() == "codex.cmd":
-        base = file.parent / "node_modules/@openai/codex/node_modules/@openai/codex-win32-x64"
-        native = base / "vendor/x86_64-pc-windows-msvc/bin/codex.exe"
-        if native.is_file():
-            return str(native)
+        root = file.parent / "node_modules/@openai"
+        for arch, target in (("x64", "x86_64"), ("arm64", "aarch64")):
+            package = f"codex-win32-{arch}"
+            for base in (root/"codex/node_modules/@openai"/package, root/package, root/"codex"):
+                vendor = base / f"vendor/{target}-pc-windows-msvc"
+                for folder in ("bin", "codex"):
+                    native = vendor / folder / "codex.exe"
+                    if native.is_file():
+                        return str(native)
     return path
 
 

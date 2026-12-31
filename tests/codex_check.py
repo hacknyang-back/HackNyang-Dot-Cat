@@ -218,6 +218,18 @@ def exe_check(path):
 def main():
     exe = codex_rpc.executable(shutil.which("codex.cmd") or shutil.which("codex.exe"))
     assert exe.lower().endswith(".exe")
+    if os.environ.get("DOTCAT_TEST_NPM") == "1":
+        # npm과 node가 PATH에 없는 GUI 환경. 실제 설치 폴더에 쓰지 않는다.
+        root = Path(os.environ["APPDATA"])/"npm"
+        assert root.is_relative_to(HOME)
+        native = (root/"node_modules/@openai/codex/node_modules/@openai/codex-win32-x64"
+                  /"vendor/x86_64-pc-windows-msvc/bin/codex.exe")
+        native.parent.mkdir(parents=True)
+        shutil.copyfile(exe, native)
+        (root/"codex.cmd").write_text("@exit /b 1")
+        os.environ["PATH"] = os.path.join(os.environ["SystemRoot"], "System32")
+        assert not any(shutil.which(k) for k in ("codex.exe", "codex.cmd", "node.exe"))
+        print("npm PATH 없음 · 임시 APPDATA 시험", flush=True)
     for key in list(os.environ):
         if key.upper().startswith(("OPENAI", "CODEX_", "ANTHROPIC")):
             del os.environ[key]
@@ -251,6 +263,9 @@ stream_max_retries = 0
             return rows[ids[0]]
 
         assert not client.read(first()).answers
+        remote.wait(client.rpc.close(), 5)
+        assert first().state == "idle"
+        print("공유 대화 2개 · 로컬 proxy 재연결 확인", flush=True)
         print("첫 글 전의 대화 확인", flush=True)
         assert not requests
         assert client.send(first(), WORDS) == "queued"
