@@ -15,6 +15,7 @@ import zipfile
 
 import safe
 import config
+import journal
 import measure
 
 BASE_SHA = "8574e1bc93e220cd83c82a6c1e54cd2648bc2c70d2986fe686226cb6de4efe12"
@@ -100,6 +101,18 @@ def main(old_zip, new_zip, expected):
     (home/".claude/sessions").mkdir(parents=True)
     (home/"claude.cmd").write_text('@if "%1"=="--version" (echo 2.1.358) else (echo [])\n')
     run(old, "0.4.0", home)
+    assert (data/"tasks.sqlite3").is_file()
+    # 0.4.0이 만든 DB에 합성 작업과 미확인 예약을 남긴다. CLI에는 전달하지 않는다.
+    book = journal.Journal()
+    key = journal.node_key(None), "codex", "00000000-0000-4000-8000-000000000001", "D:/test"
+    book.save(key, "시험", title="이전 작업", stage="보류", project="호환", pin=2, draft="초안", days=7)
+    book.outcome(book.reserve(key), "uncertain")
+    def snapshot(db):
+        return [[tuple(row) for row in db.execute("SELECT * FROM "+table+" ORDER BY rowid")]
+                for table in ("tasks","projects","events","delivery")]
+    saved = snapshot(book.db)
+    assert all(saved)
+    book.db.close()
     for second in (False, True):
         run(new, "0.4.1", home, second)
         assert all(k.read_bytes() == v for k,v in kept.items())
@@ -108,7 +121,7 @@ def main(old_zip, new_zip, expected):
         db = sqlite3.connect(data/"tasks.sqlite3")
         try:
             assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-            assert not db.execute("SELECT * FROM tasks").fetchall()
+            assert snapshot(db) == saved
         finally:
             db.close()
     print("upgrade OK")

@@ -7,6 +7,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -25,6 +26,17 @@ states = {"busy": "일하는 중", "waiting": "답 기다려요!", "approval": "
 state = "busy"
 fault = False
 queries = payload = 0
+
+
+class Streaming(fixture.Fixture):
+    """본문은 시험 끝에만 준다. 연결이 살아 있도록 중간 이벤트를 계속 보낸다."""
+    respond_now = threading.Event()
+
+    def end_headers(self):
+        super().end_headers()
+        while not self.respond_now.wait(5):
+            self.wfile.write(b'event: ping\ndata: {"type":"ping"}\n\n')
+            self.wfile.flush()
 
 
 async def respond(proc):
@@ -60,14 +72,16 @@ def emit(tag, **data):
     print(json.dumps(dict(event=tag, **data), ensure_ascii=False), flush=True)
 
 
-def run(path, seconds):
+def run(path, seconds, stream=False, baseline=False):
     global state, fault
     assert Path(config.DATA).is_relative_to(HOME)
     start_node()
     fixture.release.set()
-    with mixed.servers() as (ids, private, owner):
+    with mixed.servers(Streaming if stream else fixture.Fixture) as (ids, private, owner):
+        phase = "active" if stream else "idle"
+        assert fixture.requested.wait(15)
         fixture.until(lambda: private.call("thread/read", threadId=private.uid,
-                                           includeTurns=False)["thread"]["status"]["type"] == "idle")
+                                           includeTurns=False)["thread"]["status"]["type"] == phase)
         config.save(config.CONFIG, dict(always_on_top=False, local=dict(name="PC", providers=["codex"]),
                     vms=[dict(name="lab", ssh=VM, providers=["claude"])]))
         config.save(config.WINDOW, dict(x=40, y=40, width=500, alerts=False, always_on_top=False))
@@ -83,6 +97,9 @@ def run(path, seconds):
         book.db.close()
         db = sqlite3.connect((Path(config.DATA)/"tasks.sqlite3").as_uri()+"?mode=ro", uri=True)
         expected = ["쉬는 중", "쉬는 중", "실행 중", states[state]]
+        if baseline:
+            # 0.4.0에는 독립 대화를 확인할 경로가 없다. 빈 관측을 그대로 누락으로 센다.
+            expected[2] = ""
         start = time.monotonic()
         child = subprocess.Popen([str(Path(path).resolve())], cwd=HOME)
         try:
@@ -106,9 +123,9 @@ def run(path, seconds):
                     emit("change", t=round(elapsed, 3), actual=actual)
                     last = actual
                 for i in range(4):
-                    if actual[i] == expected[i] and initial[i] is None:
+                    if expected[i] and actual[i] == expected[i] and initial[i] is None:
                         initial[i] = round(elapsed, 3)
-                if not all(initial):
+                if not all(t for i,t in enumerate(initial) if expected[i]):
                     assert elapsed < 30, (initial, actual)
                 elif not flip:
                     emit("ready", latency=initial)
@@ -136,14 +153,21 @@ def run(path, seconds):
                 if elapsed >= due:
                     assert set(remote.wait(owner.call("thread/loaded/list"), 7)["data"]) == set(ids)
                     assert private.child.poll() is None
-                    assert private.call("thread/read", threadId=private.uid, includeTurns=False)["thread"]["status"]["type"] == "idle"
+                    assert private.call("thread/read", threadId=private.uid, includeTurns=False)["thread"]["status"]["type"] == phase
                     assert user.SendMessageTimeoutW(hwnd, 0, 0, 0, 2, 3000, None)
                     emit("resources", t=round(elapsed, 3), asks=queries, payload=payload, **footprint.tree(child.pid))
                     due += 60
-                if flip and elapsed > seconds+max(initial):
+                if flip and elapsed > seconds+max(filter(None, initial)):
                     break
                 time.sleep(.2 if pending else 1)
             assert queries > seconds/4 and len(fixture.requests) == 1
+            if stream and not baseline:
+                then = time.monotonic()
+                Streaming.respond_now.set()
+                fixture.until(lambda: private.call("thread/read", threadId=private.uid,
+                                                   includeTurns=False)["thread"]["status"]["type"] == "idle")
+                fixture.until(lambda: db.execute("SELECT last FROM tasks ORDER BY id").fetchall()[2][0] == "응답 종료")
+                emit("finished", elapsed=round(time.monotonic()-then, 3))
             assert db.execute("pragma integrity_check").fetchone()[0] == "ok"
             user.ShowWindow(hwnd, 4)
             time.sleep(1.5)
@@ -152,8 +176,9 @@ def run(path, seconds):
             assert child.wait(timeout=12) == 0
             emit("end", elapsed=round(elapsed, 3), samples=samples, misses=misses, local_mismatch=false,
                  changes=len(delays), peak=max(delays, default=0), recoveries=recoveries, queries=queries)
-            assert not misses and not false and pending is None
+            assert misses == (samples if baseline else 0) and not false and pending is None
         finally:
+            Streaming.respond_now.set()
             db.close()
             if child.poll() is None:
                 child.kill()
@@ -161,4 +186,4 @@ def run(path, seconds):
 
 
 if __name__ == "__main__":
-    run(sys.argv[1], int(sys.argv[2]))
+    run(sys.argv[1], int(sys.argv[2]), "--stream" in sys.argv[3:], "--baseline" in sys.argv[3:])
