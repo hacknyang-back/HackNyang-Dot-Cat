@@ -1,6 +1,7 @@
 """임시 홈에서 예시 세션으로 실제 Tk 창만 PrintWindow로 찍는다."""
 import ctypes as c
 import sys
+import time
 import struct
 import zlib
 from pathlib import Path
@@ -80,6 +81,20 @@ if __name__ == "__main__":
         capture(app.root,mode)
         capture(app.edit_task(first).root,mode+"-record")
         capture(app.archive().root,mode+"-archive")
+        import answers
+        with patch.object(module.CatWindow, "load"):
+            app.open(first)
+        ident = first.machine, first.key
+        win = app.windows[ident]
+        now = time.time()
+        win.talk = first.talk
+        win.loaded(answers.Reading(answers=[("## 예약 취소 시험\n\n다른 대화의 예약은 그대로 남아 있습니다.\n"
+                                             "다음에는 연결이 끊겼을 때를 확인하겠습니다.", now)], now=now), "")
+        app.receipts[ident] = ("queued", "")
+        win.text.insert("1.0", "재접속한 뒤 같은 글이 두 번 들어가지 않는지 확인해 주세요.")
+        win.refresh()
+        capture(win.root,mode+"-queue")
+        win.close()
         app.toggle_mini()
         capture(app.root,mode+"-mini")
     finally:

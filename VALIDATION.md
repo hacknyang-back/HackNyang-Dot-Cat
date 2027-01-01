@@ -1,4 +1,19 @@
-# 0.4.0 개발판 시험 · 2027-01-01
+# 0.4.0 정식판 검증 · 2027-01-01
+
+## 최종 회귀와 배포 파일 점검
+
+- Windows에서 `python -X utf8 -m unittest discover tests -v` 132건 통과. 기존 128건에 외부 삭제·다른 쪽에 남은 예약·불완전한 큐 응답·옛 알림의 새 요청 오인 방지 시험 4건을 더했다. 96·144·192 DPI 모의 시험도 통과했다.
+- 실제 Codex 공유 서버에서 첫 작업 중 다른 클라이언트가 예약을 삭제했다. 활동 중에는 해제를 거부했고 같은 감시기의 추가 요청도 차단했다. 대화가 쉰 뒤 대조하여 해제했다. 모의 API의 요청 수는 해제 전후 2회로 같았다. 모의 SSH 서버가 Windows 프록시로 중계했고 실제 모델은 호출하지 않았다.
+- [태그 빌드](https://github.com/hacknyang-back/HackNyang-Dot-Cat/actions/workflows/build.yml)는 전체 시험을 마친 뒤 묶은 EXE의 자기 점검과 별도 콘솔 시험 5건을 실행한다. Ubuntu 24.04에서 노드와 tmux를 따로 검사한다.
+- [배포 검사](tests/verify_release.py)는 공식 v0.3.0 ZIP과 v0.4.0 ZIP의 동봉 해시 및 내부 EXE 해시, 태그 CI의 ZIP 해시를 대조한다. Windows 제품 버전 0.4.0.0과 창 제목을 확인한다. 0.3.0 실행 후 새 EXE를 두 번 켜고 설정·외형 파일의 바이트 일치, 항상 위 설정, 최소화·복원, SQLite 무결성, 매번 종료 코드 0을 검사한다. 검사 파일과 같은 폴더에 각각의 .sha256을 놓고 실행한다.
+
+```powershell
+python -X utf8 tests/verify_release.py .\dot-cat-v0.3.0-windows-x64.zip .\dot-cat-v0.4.0-windows-x64.zip $TagBuildSha256
+```
+
+태그 빌드와 공개 ZIP의 최종 결과는 [릴리스](https://github.com/hacknyang-back/HackNyang-Dot-Cat/releases/tag/v0.4.0)에 기록한다. 아래 성능 수치는 변경 전후를 같은 조건으로 비교한 개발 과정의 수치다. 정식 ZIP의 크기와 구분한다.
+
+## 0.4.0 개발 과정의 시험
 
 Windows NT 10.0.26300 x64, 논리 프로세서 16개, Python 3.13.17, Tk 8.6.15. 기존 사용자 홈과 실행 중인 대화를 시험 대상으로 쓰지 않았다. 임시 홈, 임시 키와 루프백 서버를 썼다.
 
