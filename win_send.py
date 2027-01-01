@@ -32,8 +32,12 @@ kernel.WriteConsoleInputW.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes
 
 def ready(pid, talk):
     """지금 글을 받을 수 있는가? 허락을 묻는 화면이면 안 된다."""
-    s = next((s for s in sessions.ask_here("") if s.pid == pid), None)
-    if s is None or s.block or not talk or s.talk != talk:
+    rows = sessions.ask_here("")
+    targets = [s for s in rows if s.pid == pid]
+    if getattr(rows, "invalid", 0) or len(targets) != 1:
+        return False
+    s = targets[0]
+    if s.block or not talk or s.talk != talk:
         return False
     return s.state == "idle" or (s.state == "busy" and s.turn[:1] in (("done-bg",), ("idle",)))
 

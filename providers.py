@@ -40,10 +40,10 @@ class Claude:
                 self.version = "버전 미확인"
         self.degraded = bool(getattr(rows, "invalid", 0))
         self.info = f"agents --json --all · {self.version} · 형식 오류 {getattr(rows, 'invalid', 0)}"
-        if not getattr(self.source, "times", 0):
-            self.last_ok = time.time()
-        else:
+        if getattr(self.source, "times", 0):
             self.info += " · 캐시"
+        elif not self.degraded:
+            self.last_ok = time.time()
         return rows
 
     def read(self, s):

@@ -1,16 +1,18 @@
-"""독립 실행일 수도 있는 최근 기록. 원격에서는 표준 Python만 사용한다.
+"""쓰기 잠금·색인 대조와 최근 기록. 원격에서는 표준 Python만 사용한다.
 
-현재 상태를 판정하지 않는다. 헤더와 사용자가 연 기록의 끝부분만 읽고,
-도구 출력, 추론, 사용자 입력이 SSH로 넘어오지 않게 여기서 추린다.
+평상시에는 잠금과 색인 메타데이터만 읽는다. 기록은 사용자가 켜면 헤더를 보고,
+직접 연 기록의 끝부분에서 도구 출력, 추론, 사용자 입력을 제외한다.
 """
 import datetime
 import itertools
+import functools
 import json
 import os
 import re
 import sqlite3
 from contextlib import closing
 import sys
+import time
 from pathlib import Path
 
 UUID = re.compile(r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}")
@@ -73,12 +75,18 @@ def tail(f):
     return answers[-4:]
 
 
-def windows_locked(path):
-    """0바이트 파일에서 ERROR_LOCK_VIOLATION만 인정한다. 잠금을 획득하거나 쓰지 않는다."""
+@functools.lru_cache(maxsize=1)
+def windows_api():
     import ctypes as c
     from ctypes import wintypes as w
     k = c.WinDLL("kernel32", use_last_error=True)
     k.CreateFileW.restype = w.HANDLE
+    return c, w, k
+
+
+def windows_locked(path):
+    """0바이트 파일에서 ERROR_LOCK_VIOLATION만 인정한다. 잠금을 획득하거나 쓰지 않는다."""
+    c, w, k = windows_api()
     handle = k.CreateFileW(str(path), 0x80000000, 7, None, 3, 0x00200000, None)
     if handle == w.HANDLE(-1).value:
         return False
@@ -110,18 +118,24 @@ def locked_ids(home, offset, known):
         raise ValueError
     # 오래된 빈 파일이 많이 남는 환경. 살아 있던 것은 매번, 나머지는 돌아가며 확인한다.
     with os.scandir(folder) as entries:
-        names = sorted(e.name[:-5] for e in entries if e.name.endswith(".lock") and UUID.fullmatch(e.name[:-5]))
+        files = {e.name[:-5]:e for e in entries if e.name.endswith(".lock") and UUID.fullmatch(e.name[:-5])}
+    names = sorted(files, reverse=True)
     offset = offset if 0 <= offset < len(names) else 0
-    batch = set(names[offset:offset+256]) | {u for u in known if UUID.fullmatch(u)}
+    # UUIDv7 새 대화를 먼저 확인한다. 이전 날짜에서 재개된 대화도 차례가 돌아온다.
+    batch = set(names[:32]) | set(names[offset:offset+256]) | (files.keys() & set(known))
     locks = linux_locks() if os.name != "nt" and batch else set()
     found = set()
     for uid in batch:
-        path = folder/(uid+".lock")
+        entry = files[uid]
         try:
-            stat = path.lstat()
-            if stat.st_size or path.is_symlink() or not path.is_file():
+            if not entry.is_file(follow_symlinks=False):
                 continue
-            if windows_locked(path) if os.name == "nt" else (stat.st_dev, stat.st_ino) in locks:
+            stat = entry.stat(follow_symlinks=False)
+            if stat.st_size:
+                continue
+            active = (windows_locked(entry.path) if os.name == "nt"
+                      else (stat.st_dev, stat.st_ino) in locks)
+            if active:
                 found.add(uid)
         except FileNotFoundError:
             continue
@@ -156,11 +170,38 @@ def display_path(cwd):
     return plain
 
 
-def writers(home, offset=0, known=()):
+def fingerprint(home):
+    # 수정 시각은 추가 재조회에만 쓴다. 실행의 근거는 매번 직접 대조한 쓰기 잠금이다.
+    values = []
+    for name in ("state_5.sqlite", "thread_history_1.sqlite"):
+        for suffix in ("", "-wal", "-shm"):
+            path = home/(name+suffix)
+            info = path.lstat()
+            if path.is_symlink():
+                raise ValueError
+            if suffix != "-shm":
+                values.append((info.st_size, info.st_mtime_ns))
+    return values
+
+
+def writers(home, offset=0, known=(), cache=None, shared=()):
     """0.180.0의 보조 단서. 대화 본문, 제목, 도구 결과, 오류 원문은 SELECT하지 않는다."""
     held, offset = locked_ids(home, offset, known)
     rows = []
+    held.difference_update(shared)
     result = dict(rows=rows, offset=offset, held=len(held), excluded=0)
+    mark = None
+    if cache is not None:
+        if not held:
+            cache.clear()
+        else:
+            try:
+                mark = held, fingerprint(home)
+                if cache.get("mark") == mark and time.monotonic() < cache["until"]:
+                    return dict(cache["result"], offset=offset)
+            except OSError:
+                pass
+            cache.clear()
     if not held:
         return result
     with closing(metadata(home, "state_5.sqlite")) as db:
@@ -185,6 +226,9 @@ def writers(home, offset=0, known=()):
                     row[2:] = turn
     except (sqlite3.Error, OSError, ValueError):
         result["turns_unavailable"] = True
+    if (mark and not result.get("turns_unavailable") and len(rows)+result["excluded"] == len(held)
+            and not any(row[3] == "inProgress" for row in rows)):
+        cache.update(mark=mark, result=result, until=time.monotonic()+12)
     return result
 
 

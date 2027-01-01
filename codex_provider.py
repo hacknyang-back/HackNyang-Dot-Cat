@@ -141,6 +141,7 @@ class Codex:
         self.checked = {}
         self.next_writer = self.offset = 0
         self.writing = {}
+        self.writer_cache = {}
         self.writer_info = ""
         self.has_locks = False
         self.writer_ok = 0
@@ -200,7 +201,7 @@ class Codex:
         seen = {s.talk for s in active} | self.hidden
         if previous.keys() - seen and not self.degraded:
             self.next_writer = 0
-        self.refresh_writers()
+        self.refresh_writers(seen, previous)
         shared_failed = self.degraded
         if self.writer_error:
             self.degraded = True
@@ -214,7 +215,7 @@ class Codex:
             active.extend(self.recent(active))
         return active
 
-    def refresh_writers(self):
+    def refresh_writers(self, seen, previous):
         now = time.monotonic()
         if self.node and not self.has_locks:
             self.writing.clear()
@@ -229,8 +230,11 @@ class Codex:
                 import remote
                 code = Path(config.HERE, "codex_history.py").read_bytes()
                 data = json.loads(remote.wait(self.node.writer_probe(code, self.offset, self.writing), 3))
+                data["held"] -= sum(1 for row in data["rows"] if row[0] in seen)
+                data["rows"] = [row for row in data["rows"] if row[0] not in seen]
             else:
-                data = codex_history.writers(self.home, self.offset, self.writing)
+                known = self.writing.keys() | previous.keys()
+                data = codex_history.writers(self.home, self.offset, known, self.writer_cache, seen)
             rows = {}
             for uid, cwd, tid, result in data["rows"]:
                 if (not UUID.fullmatch(uid) or not isinstance(cwd, str) or not cwd
@@ -241,7 +245,8 @@ class Codex:
                 rows[uid] = Session(self.machine, "codex:"+uid, "running", cwd, talk=uid, provider="codex",
                                     latest=(tid, result) if tid else (), block="writer", detail=detail, capabilities=())
             self.offset = int(data["offset"])
-            self.writer_info = (f"쓰기 잠금 {int(data['held'])} · 비대상 {int(data['excluded'])}"
+            missing = max(0, int(data["held"]) - len(rows) - int(data["excluded"]))
+            self.writer_info = (f"추가 잠금 {int(data['held'])} · 비대상 {int(data['excluded'])} · 색인 전 {missing}"
                                 + (" · 순환 조회 중" if self.offset else "")
                                 + (" · 턴 미확인" if data.get("turns_unavailable") else ""))
             self.writing = rows

@@ -221,9 +221,11 @@ def parse(machine, text, code=0, notes=""):
             old = found.get(key)
             if not old or old == s:
                 found[key] = s
-            elif old.block == "background" and not s.block and s.pid and s.pid == old.pid:
-                found[key] = s
-            elif not (s.block == "background" and not old.block and s.pid and s.pid == old.pid):
+            elif (s.pid and s.pid == old.pid and s.state == old.state and s.cwd == old.cwd
+                  and {old.block, s.block} == {"background", ""}):
+                if not s.block:
+                    found[key] = s
+            else:
                 found[key] = unconfirmed(old, "같은 대화 ID 중복")
         if invalid and not found:
             raise ValueError
@@ -417,6 +419,8 @@ def counts(rows):
             history += 1
         elif s.state in ("lost", "unknown"):
             unknown += 1
+        elif s.provider == "claude" and not s.pid and s.state in ("idle", "done", "stopped", "failed"):
+            continue
         else:
             confirmed += 1
     return confirmed, unknown, history
@@ -424,19 +428,27 @@ def counts(rows):
 
 def folder_names(sessions):
     """이름표에 쓸 폴더 이름. 겹치면 윗폴더를 붙이고, 같은 폴더면 번호를 붙인다."""
-    parts = {id(s): [p for p in s.cwd.replace("\\", "/").split("/") if p] for s in sessions}
-    names = {}
+    groups, names = {}, {}
     for s in sessions:
-        mine = parts[id(s)]
-        others = [parts[id(o)] for o in sessions if o is not s and o.machine == s.machine and parts[id(o)] != mine]
-        depth = 1
-        while depth < len(mine) and any(o[-depth:] == mine[-depth:] for o in others):
-            depth += 1
-        name = "/".join(mine[-depth:])
-        twins = sorted(o.key for o in sessions if o.machine == s.machine and parts[id(o)] == mine)
-        if name and len(twins) > 1:
-            name += f" #{twins.index(s.key) + 1}"
-        names[s.machine, s.key] = name
+        names[s.machine, s.key] = ""  # 받은 순서를 그대로 유지한다.
+        path = tuple(p for p in s.cwd.replace("\\", "/").split("/") if p)
+        groups.setdefault(s.machine, {}).setdefault(path[::-1], []).append(s.key)
+    for machine, folders in groups.items():
+        # 뒤에서부터 정렬하면 같은 끝부분을 가진 폴더는 서로 이웃한다.
+        paths = sorted(folders)
+        for i, path in enumerate(paths):
+            depth = 1
+            for other in paths[max(0, i-1):i+2]:
+                if other is path:
+                    continue
+                for n, (left, right) in enumerate(zip(path, other), 2):
+                    if left != right:
+                        break
+                    depth = max(depth, n)
+            name = "/".join(reversed(path[:depth]))
+            twins = folders[path]
+            for number, key in enumerate(sorted(twins), 1):
+                names[machine, key] = f"{name} #{number}" if name and len(twins) > 1 else name
     return names
 
 

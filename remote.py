@@ -30,7 +30,7 @@ SERVE = PATH + sessions.TMUX + r'''
 cd
 claude_dir=${CLAUDE_CONFIG_DIR:-"$HOME/.claude"}
 hint() {
-    [ -n "$(ls --time-style=full-iso -ld "$claude_dir"/sessions 2>/dev/null)" ] || return
+    [ -d "$claude_dir"/sessions ] || return
     ls --time-style=full-iso -ld "$claude_dir"/sessions "$claude_dir"/sessions/*.json "$claude_dir"/jobs/*/state.json \
         .local/share/dot-cat/state/*.state 2>/dev/null
     pids
@@ -64,7 +64,9 @@ while request=$(timeout 60 head -n 1) && [ -n "$request" ]; do
         last=$now times=0
         case "$answer" in *"--- 0"*) ;; *) last= ;; esac
     fi
-    printf '%s\n===\n' "$answer"
+    printf '%s\n' "$answer"
+    [ "$times" = 0 ] || echo cached
+    echo ===
 done'''
 
 LOOP = asyncio.new_event_loop()
@@ -97,12 +99,14 @@ class Node:
     def __init__(self, machine, address):
         self.machine, self.address = machine, address
         self.closed = self.force = False
+        self.times = 0
         self.connection = self.shell = None
         self.door = asyncio.Lock()  # 두 스레드가 함께 접속하지 않게
 
     def ask(self):
         """세션 목록. 읽지 못하면 접속을 닫고 ProbeError. 다음에 부르면 다시 잇는다."""
         text, code, notes = wait(self._ask(), TIMEOUT)
+        self.times = int("cached" in notes.splitlines())
         return sessions.parse(self.machine, text, code, notes)
 
     def run(self, script, *args, data=b""):
@@ -144,8 +148,10 @@ class Node:
         command = PATH + r'''
 if command -v codex >/dev/null; then
     timeout 5 codex --version </dev/null
-    echo locks
     test ! -S "${CODEX_HOME:-$HOME/.codex}/app-server-control/app-server-control.sock" || echo socket
+fi
+if test -d "${CODEX_HOME:-$HOME/.codex}/thread-writer-locks" || command -v codex >/dev/null; then
+    echo locks
 fi'''
         return await self._run(conn, command, b"")
 

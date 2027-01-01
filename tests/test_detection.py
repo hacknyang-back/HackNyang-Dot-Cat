@@ -10,6 +10,7 @@ import tempfile
 import time
 import unittest
 import uuid
+from contextlib import closing
 from dataclasses import replace
 from unittest.mock import patch
 
@@ -21,6 +22,7 @@ import codex_rpc
 import providers
 import sender
 import sessions
+import win_send
 from test_codex import A, B, Fake, cat, row
 
 
@@ -150,6 +152,40 @@ class Recovery(unittest.TestCase):
         for pid, talk in [(1,"a"),(1,"b"),(2,"b")]:
             row, = sessions.parse("pc", json.dumps([dict(sessionId=talk, pid=pid, cwd="/w", status="idle")]))
             self.assertEqual(p.merge([row]), [row])
+
+    def test_ambiguous_windows_target_is_locked(self):
+        row = dict(pid=222, sessionId="a", cwd="/lab", status="idle")
+        for conflict in [dict(row, sessionId="b"), None, dict(row, id="job", status="waiting"),
+                         dict(row, id="job", cwd="/changed")]:
+            parsed = sessions.parse("pc", json.dumps([row, conflict]))
+            with patch.object(sessions, "ask_here", return_value=parsed):
+                self.assertFalse(win_send.ready(222, "a"))
+
+    def test_completed_background_is_not_running(self):
+        rows = sessions.parse("pc", json.dumps([dict(id="job", state="done")]))
+        self.assertEqual(sessions.counts(rows), (0,0,0))
+
+    def test_lock_release_is_never_cached(self):
+        cache = {}
+        with tempfile.TemporaryDirectory(dir=safe.HOME) as folder:
+            home = Path(folder)
+            with closing(sqlite3.connect(home/"state_5.sqlite")) as db, \
+                    closing(sqlite3.connect(home/"thread_history_1.sqlite")) as turns:
+                for conn in db, turns:
+                    conn.execute("PRAGMA journal_mode=WAL")
+                db.execute("CREATE TABLE threads(id,cwd,source,thread_source,agent_role,agent_nickname,attached_thread_parent_id,archived)")
+                db.execute("INSERT INTO threads VALUES(?, '/lab','cli','user',NULL,NULL,NULL,0)", (A,))
+                db.commit()
+                turns.execute("CREATE TABLE thread_turns(thread_id,turn_id,status,rollout_ordinal)")
+                turns.execute("INSERT INTO thread_turns VALUES(?, 't', 'completed', 0)", (A,))
+                turns.commit()
+                with patch.object(history, "locked_ids", side_effect=[({A},0),({A},256),(set(),0)]):
+                    self.assertEqual(history.writers(home, cache=cache)["rows"], [[A,"/lab","t","completed"]])
+                    self.assertTrue(cache)
+                    with patch.object(history, "metadata", side_effect=AssertionError):
+                        self.assertEqual(history.writers(home, cache=cache)["offset"], 256)
+                        self.assertFalse(history.writers(home, cache=cache)["rows"])
+                self.assertFalse(cache)
 
     def test_diagnostic_no_identifiers(self):
         w = providers.Watcher("private-node", None, 2, queue.Queue(), lambda:None, ["codex"])
