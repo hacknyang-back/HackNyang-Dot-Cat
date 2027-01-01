@@ -112,7 +112,7 @@ if __name__ == "__main__":
     pictures = os.path.join(FOLDER, "docs")
     os.makedirs(pictures, exist_ok=True)
     for image in ("dress.png", "nodes.png", "register.png", "desktop-light.png", "desktop-dark.png", "record.png",
-                  "archive.png", "compact.png", "queue.png", "benchmark-v04.jsonl", "measurements-041.json"):
+                  "archive.png", "compact.png", "queue.png", "benchmark-v04.jsonl", "measurements-041.json", "measurements-042.json"):
         shutil.copyfile(os.path.join(HERE, "docs", image), os.path.join(pictures, image))
     with open(os.path.join(FOLDER, "README.txt"), "w", encoding="utf-8-sig", newline="\r\n") as f:
         f.write(READ_ME)
