@@ -90,6 +90,17 @@ class Watcher:
             self.providers["claude"] = Claude(machine, self.node)
         if "codex" in engines:
             self.providers["codex"] = Codex(machine, self.node, self.wakes["codex"].set)
+            if self.node:
+                self.providers["codex"].first_shared = self.first_shared
+
+    def first_shared(self, rows):
+        if self.stopped:
+            return
+        try:
+            self.results.put_nowait((self, "codex", rows, None))
+        except queue.Full:
+            return  # 뒤따르는 전체 결과는 collect에서 보낸다.
+        self.nudge()
 
     def start(self):
         for p in self.engines:

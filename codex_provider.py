@@ -146,6 +146,7 @@ class Codex:
         self.has_locks = False
         self.writer_ok = 0
         self.writer_error = False
+        self.first_shared = None
         self.read_errors = 0
         self.degraded = False
         self.last_ok = 0
@@ -198,6 +199,11 @@ class Codex:
                 self.next_writer = 0
                 raise
             active = []
+        # 첫 SSH 목록은 보조 Python이 준비되는 동안 먼저 보여 준다.
+        # 두 번째부터는 이전 대화를 지우지 않도록 완전한 결과만 보낸다.
+        first, self.first_shared = self.first_shared, None
+        if first and active and self.node and self.has_locks:
+            first(list(active))
         seen = {s.talk for s in active} | self.hidden
         if previous.keys() - seen and not self.degraded:
             self.next_writer = 0

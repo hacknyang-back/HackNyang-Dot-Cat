@@ -124,6 +124,19 @@ class Discovery(unittest.IsolatedAsyncioTestCase):
 
 
 class Recovery(unittest.TestCase):
+    def test_first_ssh_snapshot_precedes_slow_writer_only_once(self):
+        client = cx.Codex("lab", object(), lambda: None)
+        client.has_locks = True
+        events = []
+        client.first_shared = lambda rows: events.append(rows)
+        def slow(*_):
+            events.append("checked")
+            client.writing = {B:replace(cat(B), state="running", block="writer", capabilities=())}
+        with patch.object(client, "shared", side_effect=lambda:[cat()]), patch.object(client, "refresh_writers", slow):
+            self.assertEqual(len(client.ask()), 2)
+            self.assertEqual(len(client.ask()), 2)
+        self.assertEqual(events, [[cat()], "checked", "checked"])
+
     def test_remote_socket_after_disconnect_and_failed_retries(self):
         class Node:
             probes = 0
