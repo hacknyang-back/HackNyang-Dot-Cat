@@ -105,6 +105,7 @@ def run(path, seconds, stream=False, baseline=False):
         try:
             hwnd = ctypes.c_void_p(fixture.until(lambda: measure.window(child.pid), 20))
             user = ctypes.WinDLL("user32")
+            assert user.SetWindowTextW(hwnd, "dot-cat · 격리 시험 중 · 자동 종료")
             emit("startup", elapsed=round(time.monotonic()-start, 3))
             initial = [None]*4
             last = [""]*4
@@ -117,7 +118,10 @@ def run(path, seconds, stream=False, baseline=False):
             while True:
                 now = time.monotonic()
                 elapsed = now-start
-                assert child.poll() is None and user.IsWindow(hwnd)
+                if child.poll() is not None or not user.IsWindow(hwnd):
+                    emit("interrupted", elapsed=round(elapsed, 3), code=child.poll(),
+                         window=bool(user.IsWindow(hwnd)), samples=samples, misses=misses, local_mismatch=false)
+                    raise AssertionError("시험 창이 먼저 닫혔습니다")
                 actual = [r[0] for r in db.execute("SELECT last FROM tasks ORDER BY id")]
                 if actual != last:
                     emit("change", t=round(elapsed, 3), actual=actual)
