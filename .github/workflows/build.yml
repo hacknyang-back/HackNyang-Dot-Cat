@@ -4,7 +4,7 @@ name: build
 
 on:
   push:
-    branches: [main, "feat/**"]
+    branches: [main, "feat/**", "dev/v0.4.0"]
     tags: ["v*"]
   pull_request:
 

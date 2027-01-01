@@ -18,7 +18,7 @@ HERE = config.HERE
 DIST, WORK = os.path.join(HERE, "dist"), os.path.join(HERE, "build")
 FOLDER = os.path.join(DIST, "dot-cat")
 NAME = f"dot-cat-v{config.VERSION}-windows-x64.zip"
-UNUSED = "unittest", "pydoc", "pip", "setuptools", "pkg_resources", "lib2to3", "test", "curses", "sqlite3"
+UNUSED = "unittest", "pydoc", "pip", "setuptools", "pkg_resources", "lib2to3", "test", "curses"
 READ_ME = f"""dot-cat {config.VERSION}
 
 dot-cat.exe를 두 번 누르면 켜집니다. 파이썬은 없어도 됩니다.
@@ -28,6 +28,9 @@ _internal 폴더는 exe와 함께 있어야 합니다. 폴더째 옮기세요.
 Claude Code와 Codex CLI를 [노드]에서 고르세요. 사용법과 제한은 README.md, STATUS.md에서 확인하세요.
 Codex 공유 서버 0.180.0만 다음 일을 예약할 수 있습니다. 승인과 질문은 원래 CLI에서 처리하세요.
 대기열 등록과 작업 시작은 따로 표시합니다. 등록 미확인 때는 대화를 확인하기 전까지 다시 보내지 마세요.
+작업 기록과 직접 보관한 초안은 설정 폴더의 tasks.sqlite3에 평문으로 남습니다.
+외부에서 삭제한 예약은 원래 대화와 대기열을 확인한 뒤 [대조 후 해제]를 쓰세요.
+이전 앱 창만 닫고 새 폴더에서 켜세요. 기존 AI 창은 그대로 두세요.
 바뀐 점은 CHANGELOG.md에 있습니다.
 딸린 것들의 라이선스: licenses 폴더. asyncssh의 소스: https://github.com/ronf/asyncssh
 """
@@ -38,8 +41,19 @@ def bundle():
     os.makedirs(WORK, exist_ok=True)
     icon = os.path.join(WORK, "dotcat.ico")
     shortcut.icon(icon)
+    version = os.path.join(WORK, "version.txt")
+    numbers = tuple(map(int, config.VERSION.split("."))) + (0,)
+    with open(version, "w", encoding="utf8") as f:
+        f.write(f"""VSVersionInfo(
+            ffi=FixedFileInfo(filevers={numbers}, prodvers={numbers}, fileType=1, OS=0x40004),
+            kids=[StringFileInfo([StringTable('040904B0', [
+                StringStruct('ProductName','HackNyang Dot-Cat'),
+                StringStruct('FileDescription','dot-cat'),
+                StringStruct('ProductVersion','{config.VERSION}'),
+                StringStruct('FileVersion','{config.VERSION}')])]),
+                VarFileInfo([VarStruct('Translation',[1033,1200])])])""")
     command = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--windowed", "--noupx",
-               "--name", "dot-cat", "--icon", icon, "--distpath", DIST, "--workpath", WORK, "--specpath", WORK,
+               "--name", "dot-cat", "--version-file", version, "--icon", icon, "--distpath", DIST, "--workpath", WORK, "--specpath", WORK,
                "--collect-submodules", "asyncssh",   # 이름으로 불러오는 모듈이 있어 PyInstaller가 혼자서는 못 찾는다
                "--add-data", os.path.join(HERE, "hooks.py") + os.pathsep + ".",
                "--add-data", os.path.join(HERE, "codex_history.py") + os.pathsep + "."]
@@ -96,7 +110,8 @@ if __name__ == "__main__":
         shutil.copyfile(os.path.join(HERE, document), os.path.join(FOLDER, document))
     pictures = os.path.join(FOLDER, "docs")
     os.makedirs(pictures, exist_ok=True)
-    for image in ("dress.png", "nodes.png"):
+    for image in ("dress.png", "nodes.png", "desktop-light.png", "desktop-dark.png", "record.png",
+                  "archive.png", "compact.png", "queue.png", "benchmark-v04.jsonl"):
         shutil.copyfile(os.path.join(HERE, "docs", image), os.path.join(pictures, image))
     with open(os.path.join(FOLDER, "README.txt"), "w", encoding="utf-8-sig", newline="\r\n") as f:
         f.write(READ_ME)

@@ -83,6 +83,11 @@ def check_window():
 
 def check_parts():
     import codex_rpc
+    import sqlite3
+    import journal
+    db = sqlite3.connect(":memory:")
+    db.executescript(journal.SCHEMA)
+    db.close()
     import providers  # noqa: F401
     import hooks
     import realwindow  # noqa: F401
@@ -90,7 +95,7 @@ def check_parts():
     assert b"def with_ours" in hooks.source()   # 노드에 훅을 넣을 때 이 파일을 그대로 보낸다
     assert os.path.isfile(os.path.join(config.HERE, "codex_history.py"))
     assert "thread/queue/add" in codex_rpc.METHODS
-    return "훅 파일, 글 넣기, 진짜 창 찾기, Codex WebSocket 및 기록 모듈"
+    return "훅 파일, 글 넣기, 진짜 창 찾기, Codex WebSocket, SQLite 작업 기록"
 
 
 def main(path=None):

@@ -135,7 +135,18 @@ class QueueTest(unittest.IsolatedAsyncioTestCase):
         self.rpc.turns[0]["items"][0]["clientId"] = self.rpc.submissions[0]["clientUserMessageId"]
         self.provider.receipts[next(iter(self.provider.receipts))] = True, 0
         await self.provider.check_receipts(self.rpc, {A})
-        self.assertEqual(self.provider.confirmed, [(cat().key,"started")])
+        self.assertEqual(self.provider.confirmed, [(cat().key,self.rpc.submissions[0]["clientUserMessageId"],"started")])
+
+    async def test_receipt_terminal_and_unrelated_cancellation(self):
+        self.assertEqual(await self.provider.enqueue(cat(), WORDS), "queued")
+        mid = self.rpc.submissions[0]["clientUserMessageId"]
+        self.assertFalse(await self.provider.cancel(cat(B),mid))
+        self.assertFalse(await self.provider.cancel(cat(),"other"))
+        self.assertNotIn("thread/queue/delete", self.rpc.calls)
+        self.rpc.turns = [dict(status="failed", items=[dict(type="userMessage",clientId=mid)])]
+        await self.provider.check_receipts(self.rpc,{A})
+        self.assertEqual(self.provider.finished, [(mid,"failed")])
+        self.assertFalse(self.provider.running)
 
     async def test_queue_busy(self):
         self.rpc.rows[A]["status"] = dict(type="active", activeFlags=[])
@@ -162,8 +173,55 @@ class QueueTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.provider.enqueue(cat(), WORDS), "pending")
         with patch("codex_provider.time.monotonic", return_value=time.monotonic()+5):
             await self.provider.check_receipts(self.rpc, {A})
-        self.assertEqual(self.provider.confirmed, [(cat().key, "queued")])
+        self.assertEqual(self.provider.confirmed, [(cat().key, self.rpc.submissions[0]["clientUserMessageId"], "queued")])
         self.assertEqual(len(self.rpc.submissions), 1)
+
+    async def test_external_deletion_requires_empty_queue_and_idle(self):
+        mid = str(uuid.uuid4())
+        await self.provider.enqueue(cat(), WORDS, mid)
+        self.assertFalse(await self.provider.release_missing(cat(), mid))
+        self.rpc.submissions.clear()
+        self.rpc.rows[A] = row(status=dict(type="active", activeFlags=["waitingOnApproval"]))
+        self.assertFalse(await self.provider.release_missing(cat(), mid))
+        self.rpc.rows[A] = row()
+        self.assertFalse(await self.provider.release_missing(cat(B), mid))
+        self.assertFalse(await self.provider.release_missing(replace(cat(),cwd="/other"), mid))
+        self.assertTrue(await self.provider.release_missing(cat(), mid))
+        self.assertFalse(self.provider.receipts)
+        self.assertEqual(self.rpc.calls.count("thread/queue/add"),1)
+        self.assertNotIn("thread/queue/delete",self.rpc.calls)
+
+    async def test_no_unlock_if_started_or_in_another_page(self):
+        mid = str(uuid.uuid4())
+        await self.provider.enqueue(cat(), WORDS, mid)
+        original = self.rpc.call
+
+        async def paged(method, **params):
+            if method == "thread/queue/list" and not params.get("cursor"):
+                return dict(data=[], nextCursor="more")
+            return await original(method, **params)
+        self.rpc.call = paged
+        self.assertFalse(await self.provider.release_missing(cat(), mid))
+        self.rpc.submissions.clear()
+        self.rpc.turns = [dict(status="completed",items=[dict(type="userMessage",clientId=mid)])]
+        self.assertFalse(await self.provider.release_missing(cat(), mid))
+        self.assertIn((A,mid),self.provider.receipts)
+
+    async def test_incomplete_queue_never_unlocks(self):
+        mid = str(uuid.uuid4())
+        await self.provider.enqueue(cat(), WORDS, mid)
+        self.rpc.submissions[:] = [dict(id="Q")]
+        with self.assertRaises(KeyError):
+            await self.provider.release_missing(cat(), mid)
+        self.assertIn((A,mid),self.provider.receipts)
+
+    async def test_old_confirmation_does_not_unlock_new_request(self):
+        from types import SimpleNamespace
+        key = ("Windows",cat().key)
+        app = SimpleNamespace(mids={key:"new"},sending={key:"new text"},receipts={key:("sending","new text")})
+        demo.load_app().App.codex_result(app,key,"previous","started",True)
+        self.assertEqual(app.sending[key],"new text")
+        self.assertEqual(app.receipts[key],("sending","new text"))
 
     async def test_explicit_rejection(self):
         self.rpc.failure = Rejected
@@ -262,3 +320,56 @@ class StateTest(unittest.TestCase):
                                      ("모든 노드","모든 AI",3),("VM","Claude",1)]:
             app.scope, app.engine = SimpleNamespace(get=lambda:scope), SimpleNamespace(get=lambda:engine)
             self.assertEqual(len(module.App.visible(app)), count)
+
+
+class DiscoveryTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(dir=safe.HOME)
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        self.enterContext(patch.dict(os.environ, APPDATA=str(root), CODEX_HOME=str(root/".codex")))
+        self.which = self.enterContext(patch("codex_provider.shutil.which", return_value=None))
+        self.run = self.enterContext(patch("codex_provider.subprocess.run"))
+        self.run.return_value.returncode = 0
+        self.run.return_value.stdout = b"codex-cli 0.180.0\n"
+        self.shim = root/"npm/codex.cmd"
+        self.shim.parent.mkdir()
+        self.client = cx.Codex("Windows", None, lambda: None)
+
+    def test_npm_without_path_or_node(self):
+        self.shim.touch()
+        native = (self.shim.parent/"node_modules/@openai/codex/node_modules/@openai/"
+                  "codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe")
+        native.parent.mkdir(parents=True)
+        native.touch()
+        self.assertEqual(self.client.ask(), [])
+        self.assertEqual(self.run.call_args.args[0], [str(native), "--version"])
+        self.assertEqual(self.client.path, str(native))
+        self.assertIn("공유 소켓 미확인", self.client.info)
+
+    def test_missing_cli(self):
+        self.assertEqual(self.client.ask(), [])
+        self.assertIn("CLI 미감지", self.client.info)
+        self.run.assert_not_called()
+
+    def test_failed_cli(self):
+        self.shim.touch()
+        self.run.side_effect = OSError()
+        self.assertEqual(self.client.ask(), [])
+        self.assertIn("CLI 실행 실패", self.client.info)
+
+    def test_rejected_proxy_with_history(self):
+        self.shim.touch()
+        socket = self.client.home/"app-server-control/app-server-control.sock"
+        socket.parent.mkdir(parents=True)
+        socket.touch()
+        self.client.show_history = True
+        with patch.object(self.client, "scan", new=lambda: None), patch("remote.wait", side_effect=ConnectionError):
+            self.assertEqual(self.client.ask(), [])
+        self.assertIn("서버 미연결", self.client.info)
+
+    def test_history_does_not_duplicate_live(self):
+        self.client.history_rows = [(A, "a"), (A, "a"), (B, "b"), (B, "b")]
+        self.client.next_history = time.monotonic()+10
+        rows = self.client.recent([cat()])
+        self.assertEqual([(s.talk, sender.why_not(s)) for s in rows], [(B, "history")])

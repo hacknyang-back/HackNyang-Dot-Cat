@@ -106,7 +106,7 @@ echo OK
 # 이름: (고양이 아래에 보일 짧은 까닭, 어떻게 하면 되는지)
 WHY_NOT = {
     "overload": ("다른 요청 처리 중", "잠시 후 다시 시도하세요."),
-    "history": ("기록만 있어요", "공유 서버에서 실행을 확인하지 못했어요. 독립 실행 중일 수 있어요."),
+    "history": ("기록만 있어요", "공유 서버에서 실행을 확인하지 못했어요. 독립 실행은 전송할 수 없어요. [노드] → [고치기]에서 연결을 확인하세요."),
     "version": ("조회만 가능", "공유 서버 0.180.0에서만 예약을 검증했어요."),
     "read-only": ("조회만 가능", "지원하는 대화인지 확인하지 못했어요."),
     "approval": ("승인 대기 중", "승인이나 거절은 원래 CLI에서 해 주세요."),
@@ -156,11 +156,12 @@ def why_not(s):
     return s.block or ("read-only" if "send" not in s.capabilities else s.state if s.state in WHY_NOT else "")
 
 
-def clean(text):
+def clean(text, trim=True):
     """줄바꿈과 탭만 남기고 제어 문자를 지운다. ESC가 남으면 붙여 넣기 묶음을 깨고 나갈 수 있다."""
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     text = text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")  # 옛 Tk의 쪼개진 이모지
-    return "".join(c for c in text if c in "\n\t" or unicodedata.category(c) != "Cc").strip()
+    safe = "".join(c for c in text if c in "\n\t" or unicodedata.category(c) != "Cc")
+    return safe.strip() if trim else safe
 
 
 def send(node, pid, text, talk):
@@ -170,7 +171,7 @@ def send(node, pid, text, talk):
     """
     if not re.fullmatch("[a-zA-Z0-9-]{1,128}", talk or ""):
         return "target"
-    data = clean(text).encode("utf-8")
+    data = clean(text, trim=False).encode("utf-8")
     try:
         if node:
             answer = node.run(SCRIPT, str(int(pid)), str(len(data)), talk, data=data)

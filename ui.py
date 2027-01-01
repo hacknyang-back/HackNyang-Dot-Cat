@@ -1,8 +1,50 @@
 """창들이 함께 쓰는 색, 글꼴, 작은 조각."""
 import tkinter as tk
 
-PAPER, INK, FAINT, ALERT = "#f6f1e7", "#3b3038", "#8a7f86", "#ffd166"
+
+from tkinter import ttk
+import config
+
+
+def dark():
+    theme = config.load_window().get("theme")
+    if theme in ("라이트", "다크"):
+        return theme == "다크"
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") as key:
+            return not winreg.QueryValueEx(key, "AppsUseLightTheme")[0]
+    except (ImportError, OSError):
+        return False
+
+
+DARK = dark()
+PAPER, INK, FAINT, ALERT, CARD, SOFT, ACCENT, WARM = (
+    ("#182333","#f1f5fc","#b4c1d4","#794c29","#243348","#32475e","#78decb","#ffbd92") if DARK else
+    ("#f1f5f7","#203145","#52657a","#ffe0a3","#ffffff","#dfe9ef","#086f69","#a24d32"))
+
 FONT, CODE_FONT = "Malgun Gothic", "Consolas"
+
+
+def style(root, px):
+    for option, value in {"*background": PAPER, "*foreground": INK, "*Button.background": SOFT,
+                          "*Button.relief": "flat", "*Button.cursor": "hand2", "*Button.padX": px(6),
+                          "*activeBackground": ACCENT, "*activeForeground": PAPER, "*selectColor": CARD,
+                          "*Text.background": CARD, "*Entry.background": CARD, "*insertBackground": INK,
+                          "*Text.relief": "flat", "*Entry.relief": "flat", "*selectBackground": ACCENT,
+                          "*selectForeground": PAPER, "*disabledForeground": FAINT}.items():
+        root.option_add(option, value)
+    theme = ttk.Style(root)
+    theme.theme_use("clam")
+    theme.configure(".", background=PAPER, foreground=INK, fieldbackground=CARD, bordercolor=SOFT,
+                    font=(FONT, 9), lightcolor=SOFT, darkcolor=SOFT, arrowcolor=INK)
+    theme.configure("TNotebook.Tab", padding=(px(10),px(5)))
+    theme.map("TNotebook.Tab", background=[("selected", ACCENT)], foreground=[("selected",PAPER)])
+    theme.map("TCombobox", fieldbackground=[("readonly", CARD)], foreground=[("readonly", INK)],
+              selectbackground=[("readonly", CARD)], selectforeground=[("readonly",INK)])
+    theme.configure("Treeview", background=CARD, rowheight=px(29))
+    theme.map("Treeview", background=[("selected", ACCENT)], foreground=[("selected", PAPER)])
 
 
 def window(app, title, width):
@@ -52,4 +94,4 @@ def field(parent, text="", width=30):
 
 
 def line(parent, app):
-    tk.Frame(parent, bg="#ddd3c4", height=1).pack(fill="x", pady=app.px(7))
+    tk.Frame(parent, bg=SOFT, height=1).pack(fill="x", pady=app.px(7))

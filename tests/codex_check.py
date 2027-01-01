@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 import safe
+import config
 import codex_rpc
 import remote
 import fake_node
@@ -146,7 +147,7 @@ def ui_check(ids):
         app.scope.set("Windows")
         app.redraw()
         assert len(app.seats) == 2
-        assert app.root.title() == "dot-cat 0.3.0"
+        assert app.root.title() == f"dot-cat {config.VERSION}"
         fresh = next(s for s in app.visible() if s.talk == ids[1])
         app.open(fresh)
         empty = app.windows[fresh.machine, fresh.key]
@@ -200,10 +201,23 @@ def exe_check(path):
     child = subprocess.Popen([Path(path).resolve()], cwd=HOME)
     try:
         hwnd = until(lambda: measure.window(child.pid))
-        proxy = until(lambda: next((pid for pid, (parent, name) in realwindow._processes().items()
-                                    if parent == child.pid and name.lower() == "codex.exe"), None))
+        # 먼저 보이는 codex.exe는 --version일 수 있다. 두 번 연속 남은 자식만 고른다.
+        seen = set()
+
+        def persistent():
+            now = {pid for pid, (parent, name) in realwindow._processes().items()
+                   if parent == child.pid and name.lower()=="codex.exe"}
+            overlap = seen & now
+            if seen-now:
+                print("단기 Codex 자식 종료", len(seen-now), flush=True)
+            seen.clear()
+            seen.update(now)
+            return next(iter(overlap), None)
+
+        proxy = until(persistent)
         time.sleep(5)
-        assert measure.window(child.pid) == hwnd and proxy in realwindow._processes()
+        assert measure.window(child.pid) == hwnd, "창이 닫혔거나 바뀜"
+        assert proxy in realwindow._processes(), "공유 proxy 종료"
         assert len(requests) == 4
         ctypes.windll.user32.PostMessageW(ctypes.wintypes.HWND(hwnd), 0x10, 0, 0)
         assert child.wait(timeout=10) == 0
@@ -218,6 +232,18 @@ def exe_check(path):
 def main():
     exe = codex_rpc.executable(shutil.which("codex.cmd") or shutil.which("codex.exe"))
     assert exe.lower().endswith(".exe")
+    if os.environ.get("DOTCAT_TEST_NPM") == "1":
+        # npm과 node가 PATH에 없는 GUI 환경. 실제 설치 폴더에 쓰지 않는다.
+        root = Path(os.environ["APPDATA"])/"npm"
+        assert root.is_relative_to(HOME)
+        native = (root/"node_modules/@openai/codex/node_modules/@openai/codex-win32-x64"
+                  /"vendor/x86_64-pc-windows-msvc/bin/codex.exe")
+        native.parent.mkdir(parents=True)
+        shutil.copyfile(exe, native)
+        (root/"codex.cmd").write_text("@exit /b 1")
+        os.environ["PATH"] = os.path.join(os.environ["SystemRoot"], "System32")
+        assert not any(shutil.which(k) for k in ("codex.exe", "codex.cmd", "node.exe"))
+        print("npm PATH 없음 · 임시 APPDATA 시험", flush=True)
     for key in list(os.environ):
         if key.upper().startswith(("OPENAI", "CODEX_", "ANTHROPIC")):
             del os.environ[key]
@@ -251,6 +277,9 @@ stream_max_retries = 0
             return rows[ids[0]]
 
         assert not client.read(first()).answers
+        remote.wait(client.rpc.close(), 5)
+        assert first().state == "idle"
+        print("공유 대화 2개 · 로컬 proxy 재연결 확인", flush=True)
         print("첫 글 전의 대화 확인", flush=True)
         assert not requests
         assert client.send(first(), WORDS) == "queued"
@@ -263,7 +292,27 @@ stream_max_retries = 0
         vm = Codex("ssh", node, lambda: None)
         target = next(s for s in vm.ask() if s.talk == ids[0])
         assert target.state == "busy"
+        assert vm.send(target, "취소할 글") == "queued"
+        mid = next(iter(vm.receipts))[1]
+        assert remote.wait(vm.cancel(target, mid), 10)
+        assert not remote.wait(owner.call("thread/queue/list", threadId=ids[0]), 5)["data"]
+        print("잘못된 작업 중단 없이 대기 중인 글만 취소", flush=True)
+        assert vm.send(target, "원래 CLI에서 삭제할 예약") == "queued"
+        external = next(iter(vm.receipts))[1]
+        entry, = remote.wait(owner.call("thread/queue/list", threadId=ids[0]), 5)["data"]
+        assert entry["clientUserMessageId"] == external
+        assert remote.wait(owner.call("thread/queue/delete", threadId=ids[0], queuedSubmissionId=entry["id"]),5)["deleted"]
+        assert not remote.wait(vm.release_missing(target,external),10)
+        assert vm.send(target, NEXT) == "pending"
+        missing = vm
+        vm = Codex("ssh", node, lambda: None)
+        assert vm.ask()
         assert vm.send(target, NEXT) == "queued"
+        saved = dict(vm.receipts)
+        vm.close()
+        vm = Codex("ssh", node, lambda: None)
+        vm.receipts.update(saved)
+        assert vm.ask()
         assert connection is node.connection
         queued = remote.wait(owner.call("thread/queue/list", threadId=ids[0]), 5)["data"]
         assert len(queued) == 1 and queued[0]["input"][0]["text"] == NEXT
@@ -272,6 +321,13 @@ stream_max_retries = 0
         print("작업 중 예약 확인", flush=True)
         release.set()
         until(lambda: len(requests) == 2 and first().state == "idle" and vm.ask() and vm.confirmed)
+        try:
+            idle = next(s for s in missing.ask() if s.talk==ids[0])
+            assert remote.wait(missing.release_missing(idle,external),10)
+            assert not missing.receipts and len(requests)==2
+            print("외부 삭제 뒤 활동 중 잠금 유지, 대조 후 해제, 재전송 없음",flush=True)
+        finally:
+            missing.close()
         data = remote.wait(owner.call("thread/turns/list", threadId=ids[0], itemsView="full", limit=2), 6)["data"]
         assert [i["content"][0]["text"] for turn in data for i in turn["items"]
                 if i["type"] == "userMessage"] == [NEXT, WORDS]

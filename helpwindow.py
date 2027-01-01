@@ -13,6 +13,12 @@ NODE, HERE, ADMIN = "그 컴퓨터(노드)의 터미널", "이 PC의 PowerShell"
 # (단추 이름, 어디서 하는지, [(무엇을 왜 하는지, 명령이나 "")]). 우분투와 데비안에서 쓰는 명령이다.
 # 노드의 명령은 tests/node_check.py가 진짜 우분투에서 돌려 본다.
 PAGES = [
+    ("작업 기록", "고양이를 누르고 [작업 기록]을 여세요.", [
+        ("제품과 작업 이름을 쓰고 저장하면 그때부터 상태 변화를 기록해요. 응답 종료와 개발 완료는 달라요.", ""),
+        ("[보관함]에서 상태를 바꾸세요. 다른 컴퓨터의 같은 제품은 연결명을 똑같이 적고 검색하세요.", ""),
+        ("[초안 보관]에서 보관 기간을 직접 골라야 글이 남아요. 지우려면 비운 뒤 저장하세요.", ""),
+        ("Codex 예약은 시작 전에만 취소할 수 있어요. 외부에서 삭제했다면 원래 대화와 큐를 확인하고, 쉴 때 [대조 후 해제]로 잠금만 풀어요.", ""),
+    ]),
     ("1. SSH 켜기", NODE + "에서 한 번만 해요. 우분투와 데비안의 명령이에요.", [
         ("SSH 서버를 깔아요. 이 PC가 그 컴퓨터로 들어가는 문이에요.", "sudo apt update && sudo apt install -y openssh-server"),
         ("지금 켜고, 컴퓨터를 다시 켜도 저절로 켜지게 해요.", "sudo systemctl enable --now ssh"),
@@ -45,6 +51,9 @@ PAGES = [
     ]),
     ("4. Codex", "Windows와 SSH 노드에서 같은 계정의 공유 서버에 연결해요.", [
         ("[노드] → [고치기]에서 감시할 AI와 감지한 버전을 확인하세요. Codex는 tmux 없이도 돼요.", ""),
+        ("CLI 미감지 시 codex --version과 PATH를 확인하세요. Windows는 %APPDATA%\\npm도 찾아요.", ""),
+        ("서버 미연결 시 같은 계정과 CODEX_HOME을 확인하세요. 0.180.0에서 공유 서버가 없다면 "
+         "codex app-server --listen unix:// 를 켜고 다른 창에서 새 작업을 codex --remote unix:// 로 시작하세요.", ""),
         ("[Codex 기록]을 켜면 최근 기록도 보여요. 독립 실행 여부를 알 수 없어서 기록에는 보낼 수 없어요.", ""),
         ("서버 0.180.0에서 다음 작업을 예약해요. 대기열 등록과 실제 시작은 따로 확인해요. "
          "미확인이라면 원래 CLI를 확인하고 중복으로 보내지 마세요.", ""),
@@ -86,7 +95,7 @@ class HelpWindow:
     def command(self, text):
         bar = ui.row(self.body, pady=0)
         ui.button(bar, "복사", lambda: self.copy(text), "right", 8)
-        line = tk.Text(bar, font=(CODE_FONT, 9), fg=INK, bg="#f1efe9", relief="flat", width=10, wrap="word",
+        line = tk.Text(bar, font=(CODE_FONT, 9), fg=INK, bg=ui.SOFT, relief="flat", width=10, wrap="word",
                        height=1 + len(text) // 50, padx=4, pady=2)
         line.insert("1.0", text)
         line.config(state="disabled")   # 고칠 수는 없고 골라 복사할 수는 있다

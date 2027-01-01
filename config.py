@@ -9,7 +9,7 @@ import shutil
 import sys
 import tempfile
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 ENGINES = ("claude", "codex")
 FROZEN = getattr(sys, "frozen", False)               # exe로 켰는가
 HERE = os.path.dirname(os.path.abspath(__file__))    # 코드가 있는 폴더. exe면 _internal
@@ -175,6 +175,13 @@ def load_window(path=None):
         with open(path or WINDOW, encoding="utf-8") as f:
             place = json.load(f)
         good = isinstance(place, dict) and all(type(place.get(k)) is int for k in ("x", "y", "width"))
-        return place if good else {}
+        if not good:
+            return {}
+        for field in ("mini", "alerts", "always_on_top"):
+            if field in place and type(place[field]) is not bool:
+                place.pop(field)
+        if type(place.get("height")) is not int or place["height"] <= 0:
+            place.pop("height", None)
+        return place
     except (OSError, ValueError, RecursionError):
         return {}

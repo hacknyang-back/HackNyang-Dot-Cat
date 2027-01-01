@@ -46,7 +46,7 @@ find_pane() {
 
 ORDER = ["approval", "waiting", "done", "failed", "stopped", "busy", "unknown", "lost", "idle"]
 WAIT = ("waiting", "approval")
-LABEL = {"waiting": "답 기다려요!", "done": "다 했어요!", "busy": "일하는 중", "unknown": "모름",
+LABEL = {"waiting": "답 기다려요!", "done": "응답 종료", "busy": "일하는 중", "unknown": "모름",
          "lost": "연결 끊김", "stopped": "중단됨", "idle": "쉬는 중", "approval": "승인 대기", "failed": "실패"}
 WAITING_FOR = {"permission prompt": "허락을 기다려요", "input needed": "질문에 답해 주세요",
                "sandbox request": "샌드박스 허락을 기다려요", "worker request": "작업자 요청을 기다려요",

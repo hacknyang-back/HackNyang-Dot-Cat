@@ -6,7 +6,7 @@ import sprites
 import ui
 from ui import FAINT, PAPER
 
-CHOSEN = "#ffd166"
+CHOSEN = ui.ALERT
 
 
 class DressWindow:
@@ -17,7 +17,7 @@ class DressWindow:
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         wide = app.px(330)
         ui.label(self.root, f"{s.machine} · {app.names.get((s.machine, s.key), '')}", bold=True, wrap=wide)
-        ui.label(self.root, "같은 폴더에서 켠 Claude는 다음에도 이 모습이에요.", 8, FAINT, wrap=wide)
+        ui.label(self.root, "같은 폴더에서 켠 고양이는 다음에도 이 모습이에요.", 8, FAINT, wrap=wide)
         self.preview = tk.Label(self.root, bg=PAPER)
         self.preview.pack()
 
@@ -66,9 +66,9 @@ class DressWindow:
         fur, wear, small = self.look["fur"], self.look["wear"], max(1, round(1.5 * self.app.unit))
         self.preview.config(image=self.picture("done", fur, wear, 2 * self.app.dot))
         for value, button in self.furs.items():
-            button.config(image=self.picture("stopped", value, "", small), bg=CHOSEN if value == fur else "#f0f0f0")
+            button.config(image=self.picture("stopped", value, "", small), bg=CHOSEN if value == fur else ui.CARD)
         for value, button in self.wears.items():
-            button.config(image=self.picture("stopped", fur, value, small), bg=CHOSEN if value == wear else "#f0f0f0")
+            button.config(image=self.picture("stopped", fur, value, small), bg=CHOSEN if value == wear else ui.CARD)
 
     def reset(self):
         self.look.update(looks.PLAIN)
