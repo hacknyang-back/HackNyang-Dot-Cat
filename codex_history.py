@@ -27,16 +27,43 @@ def user_thread(row):
                                             "attached_thread_parent_id")))
 
 
-def records(home, target=""):
+def indexed(home, offset=0, limit=48):
+    """읽기 전용 최신순. 본문 열을 가져오지 않는다. 페이지 단위로만 반환."""
+    path = home/"state_5.sqlite"
+    if (path.with_name(path.name+"-wal")).exists():
+        conn = metadata(home, path.name)
+    elif path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(home.resolve()):
+        conn = sqlite3.connect(path.resolve().as_uri()+"?immutable=1&mode=ro", uri=True)
+    else:
+        raise ValueError
+    with closing(conn) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        return db.execute("""SELECT id,cwd,updated_at FROM threads WHERE archived=0 AND source='cli'
+             AND (thread_source IS NULL OR thread_source='user') AND coalesce(agent_role,'')=''
+             AND coalesce(agent_nickname,'')='' AND coalesce(attached_thread_parent_id,'')=''
+             ORDER BY updated_at DESC,id DESC LIMIT ? OFFSET ?""", (limit,offset)).fetchall()
+
+
+def page(home, offset=0):
+    try:
+        return indexed(home, offset)
+    except (OSError, sqlite3.Error, ValueError):
+        return records(home, offset=offset, limit=48, stamps=True)
+
+
+def records(home, target="", offset=0, limit=8, stamps=False):
     if target and not UUID.fullmatch(target):
         return []
     result = []
-    for offset in range(14):
-        day = datetime.date.today() - datetime.timedelta(days=offset)
+    for days in range(14):
+        day = datetime.date.today() - datetime.timedelta(days=days)
         folder = home / "sessions" / day.strftime("%Y/%m/%d")
-        for path in sorted(itertools.islice(folder.glob("rollout-*.jsonl"), 128), reverse=True):
+        for path in folder.glob("rollout-*.jsonl"):
             uid = path.stem[-36:]
             if not UUID.fullmatch(uid) or target and uid != target:
+                continue
+            if not target and offset:
+                offset -= 1
                 continue
             try:
                 if path.is_symlink() or not path.resolve().is_relative_to(home.resolve()) or not path.is_file():
@@ -49,8 +76,8 @@ def records(home, target=""):
                         continue
                     if target:
                         return tail(f)
-                    result.append([uid, meta["cwd"][:4096]])
-                    if len(result) >= 8:
+                    result.append([uid, meta["cwd"][:4096]] + ([path.stat().st_mtime] if stamps else []))
+                    if len(result) >= limit:
                         return result
             except (KeyError, OSError, ValueError, TypeError, RecursionError):
                 continue
@@ -234,7 +261,9 @@ def writers(home, offset=0, known=(), cache=None, shared=()):
 
 if __name__ == "__main__":
     root = Path(os.environ.get("CODEX_HOME") or Path.home()/".codex")
-    if sys.argv[1] == "--writers":
+    if sys.argv[1] == "--page":
+        data = page(root, int(sys.argv[2]))
+    elif sys.argv[1] == "--writers":
         data = writers(root, int(sys.argv[2]), sys.argv[3:])
     else:
         data = records(root, sys.argv[1])

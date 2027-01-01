@@ -72,6 +72,8 @@ class Session:
     history: bool = False
     latest: tuple = ()  # Codex 마지막 턴 ID와 결과
 
+    updated: float = 0  # 기록 최종 갱신 시각. 모르면 자동으로 숨기지 않는다.
+
     @property
     def engine(self):
         return self.provider.capitalize()

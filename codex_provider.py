@@ -1,5 +1,6 @@
 """공유 Codex 서버의 읽기와 큐. 새 서버, resume, turn/start, 키 입력은 쓰지 않는다."""
 import json
+from functools import lru_cache
 import os
 import re
 import shutil
@@ -122,6 +123,11 @@ async def list_turns(rpc, uid, view, limit):
                            itemsView=view, limit=limit))["data"]
 
 
+@lru_cache(maxsize=1)
+def probe_code():
+    return Path(config.HERE, "codex_history.py").read_bytes()
+
+
 class Codex:
     name = "codex"
 
@@ -133,6 +139,9 @@ class Codex:
         self.socket = False
         self.home = Path(os.environ.get("CODEX_HOME") or Path.home()/".codex")
         self.next_probe = self.next_history = 0
+        self.excluded = frozenset()
+        self.history_page = 0
+        self.history_offsets = [0]
         self.show_history = False
         self.history_rows = []
         self.cache = {}
@@ -234,7 +243,7 @@ class Codex:
         try:
             if self.node:
                 import remote
-                code = Path(config.HERE, "codex_history.py").read_bytes()
+                code = probe_code()
                 data = json.loads(remote.wait(self.node.writer_probe(code, self.offset, self.writing), 3))
                 data["held"] -= sum(1 for row in data["rows"] if row[0] in seen)
                 data["rows"] = [row for row in data["rows"] if row[0] not in seen]
@@ -309,39 +318,58 @@ class Codex:
 
     def offline(self, target=""):
         if self.node:
-            code = Path(config.HERE, "codex_history.py").read_bytes()
+            code = probe_code()
             raw = self.node.run('exec python3 -I -X utf8 - "$1"', target, data=code)
             return json.loads(raw)
         return codex_history.records(self.home, target)
 
     def recent(self, active):
+        skip = self.excluded | {s.talk for s in active}
         if time.monotonic() >= self.next_history:
-            self.next_history = time.monotonic() + 30
+            self.next_history = time.monotonic()+30
+            page = min(self.history_page, len(self.history_offsets)-1)
+            offset = self.history_offsets[page]
             rows = []
-            try:
-                if self.rpc and not self.rpc.closed:
-                    import remote
-                    recent = remote.wait(self.rpc.call("thread/list", limit=8, sourceKinds=["cli"],
-                                                     useStateDbOnly=True, sortKey="updated_at"), 8)
-                    rows = [(r["id"], r["cwd"]) for r in recent["data"] if user_thread(r)]
-            except Exception:
-                pass
-            try:
-                rows += self.offline()
-            except Exception:
-                self.info += " · 기록 일부 미확인"
-            self.history_rows = rows[:16]
-        ids = {s.talk for s in active}
+            # 48개씩. 숨긴 구간은 건너뛰되 감시 스레드를 무한히 점유하지 않는다.
+            for _ in range(4):
+                try:
+                    if self.node:
+                        batch = json.loads(self.node.run('exec python3 -I -X utf8 - --page "$1"',
+                                                         str(offset), data=probe_code()))
+                    else:
+                        batch = codex_history.page(self.home, offset)
+                    if not isinstance(batch, list):
+                        raise ValueError
+                except Exception:
+                    self.info += " · 기록 일부 미확인"
+                    break
+                rows.extend(batch[:48])
+                offset += len(batch[:48])
+                if len(batch)<48 or any(isinstance(v,(list,tuple)) and v and isinstance(v[0],str)
+                                         and v[0] not in skip for v in batch):
+                    break
+            self.history_offsets[page+1:] = [offset]
+            if not rows and not page and self.rpc and not self.rpc.closed:
+                import remote
+                try:
+                    data = remote.wait(self.rpc.call("thread/list", limit=48, sourceKinds=["cli"],
+                                                       useStateDbOnly=True, sortKey="updated_at"), 8)
+                    rows = [(r["id"],r["cwd"],r.get("updatedAt",0)) for r in data["data"] if user_thread(r)]
+                except Exception:
+                    self.info += " · 기록 일부 미확인"
+            self.history_rows = rows
+        ids = set(skip)
         result = []
         for pair in self.history_rows:
             try:
-                uid, cwd = pair
+                uid, cwd, *stamp = pair
                 if uid not in ids:
-                    result.append(history(self.machine, uid, cwd))
+                    updated = float(stamp[0]) if stamp else 0
+                    result.append(replace(history(self.machine,uid,cwd), updated=updated))
                     ids.add(uid)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
-        return result[:8]
+        return result
 
     async def scan(self):
         import asyncio

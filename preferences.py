@@ -3,6 +3,7 @@ import tkinter as tk
 from tkinter import ttk
 
 import ui
+import roster
 
 
 class Preferences:
@@ -20,6 +21,17 @@ class Preferences:
             box = ttk.Combobox(r, textvariable=variable, values=choices, state="readonly", width=10)
             box.pack(side="right")
             box.bind("<<ComboboxSelected>>", app.resize_cats)
+        ui.line(self.root, app)
+        self.vars = {}
+        for title, key, choices in (("표시 대상", "mode", roster.MODES), ("읽은 응답 숨김", "delay", roster.DELAYS),
+                                    ("오래된 기록 숨김", "age", roster.AGES)):
+            row = ui.row(self.root)
+            ui.label(row,title,side="left")
+            variable = self.vars[key] = tk.StringVar(value=app.roster.options[key])
+            box = ttk.Combobox(row,textvariable=variable,values=list(choices),state="readonly",width=10)
+            box.pack(side="right")
+            box.bind("<<ComboboxSelected>>", self.save)
+        ui.button(ui.row(self.root),"목록 설정 초기화 · 등록과 숨김 유지",self.reset,size=8)
         for title, variable in [("항상 위",app.top), ("Windows 알림",app.alerts)]:
             tk.Checkbutton(self.root, text=title, font=(ui.FONT, 9), variable=variable,
                            command=app.apply_top).pack(anchor="w")
@@ -29,6 +41,15 @@ class Preferences:
         ui.button(bar, "트레이에 숨기기", self.hide)
         ui.button(bar, "닫기", self.root.destroy, "right")
         ui.keep_inside(app, self.root)
+
+    def save(self, event=None):
+        options = {k:v.get() for k,v in self.vars.items()}
+        self.app.apply_choice(self.app.roster.change,options=options,remember=False)
+
+    def reset(self):
+        for key, v in self.vars.items():
+            v.set(roster.DEFAULT[key])
+        self.save()
 
     def hide(self):
         self.root.destroy()
