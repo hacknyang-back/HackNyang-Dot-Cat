@@ -64,6 +64,31 @@ class JournalTest(unittest.TestCase):
         self.assertFalse(self.j.projects)
         self.assertFalse(list(self.j.db.execute("SELECT * FROM events")))
 
+    def test_reconnect_only_observes_the_matching_node(self):
+        from continuity import Continuity
+        from types import SimpleNamespace
+        import sessions
+
+        self.save()
+        mid = self.j.reserve(self.key)
+        self.j.outcome(mid, "queued")
+        self.reopen()
+        app = Continuity()
+        app.book, app.mids, app.receipts = self.j, {}, {}
+        watcher = SimpleNamespace(address="u@linux", providers={"codex":SimpleNamespace(receipts={}, running={})})
+        app.restore(watcher)
+        self.assertFalse(watcher.pending)
+        watcher.address = None
+        app.watchers = {"local": watcher}
+        app.restore(watcher)
+        cat = sessions.Session("local", "codex:A", "busy", self.key[-1], talk="A", provider="codex")
+        app.observe(watcher, {}, {cat.key:cat})
+        self.assertEqual(watcher.providers["codex"].receipts, {("A",mid):(True,0)})
+        self.assertEqual(app.receipts, {("local",cat.key):("queued","")})
+        app.record_result(("local", cat.key), "started")
+        self.assertFalse(watcher.pending)
+        self.assertEqual(self.j.pending(self.key[0])[0]["status"], "started")
+
     def test_no_replay_after_crash(self):
         task = self.save()
         mid = self.j.reserve(self.key)

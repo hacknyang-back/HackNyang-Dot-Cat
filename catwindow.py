@@ -64,7 +64,8 @@ class CatWindow:
         self.note = self.label(side="bottom")
         self.text = tk.Text(self.root, height=6, width=10, font=(FONT, 10), wrap="word", undo=True)
         self.text.pack(side="bottom", fill="x", pady=4)
-        self.text.insert("1.0", app.drafts.get(self.id, ""))
+        if app.draft_origins.get(self.id, (s.cwd,s.talk)) == (s.cwd,s.talk):
+            self.text.insert("1.0", app.drafts.get(self.id, ""))
         self.text.bind("<Control-Return>", lambda _: self.send() or "break")
         self.text.bind("<Control-Key>", self.keep_hangul)
 
@@ -123,7 +124,7 @@ class CatWindow:
 
     def edit(self, with_draft=False):
         finish_hangul(self.text)
-        s = self.session() or self.origin
+        s = self.origin
         self.app.edit_task(s, draft=self.text.get("1.0","end-1c") if with_draft else None)
 
     def session(self):
@@ -303,6 +304,9 @@ class CatWindow:
         words = self.text.get("1.0", "end-1c")
         if self.app.is_sending(self.id) or self.id in self.app.receipts or not sender.clean(words):
             return
+        if s is not None and (s.cwd, s.talk) != (self.origin.cwd, self.origin.talk):
+            self.note.config(text="처음 연 경로나 대화가 달라졌어요. 초안을 복사한 뒤 창을 다시 여세요.")
+            return
         if s is not None and self.path.get() != s.cwd:
             self.note.config(text="작업 경로가 바뀌었어요. 경로를 확인하고 다시 보내세요.")
             self.refresh()
@@ -371,6 +375,7 @@ class CatWindow:
         words = self.text.get("1.0", "end-1c")
         if words:
             self.app.drafts[self.id] = words
+            self.app.draft_origins[self.id] = self.origin.cwd, self.origin.talk
         else:
             self.app.drafts.pop(self.id, None)
 

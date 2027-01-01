@@ -72,6 +72,7 @@ class App(Continuity):
         self.heard = False     # 컴퓨터 하나라도 답했는가. 그 전에는 고양이가 없다고 말하지 않는다
         self.looks = Looks()   # 사용자가 고른 이름, 털색, 옷
         self.others = {}       # 하나씩만 여는 창들: 이름 -> 창
+        self.draft_origins = {}
         self.drafts = {}       # (컴퓨터, key) -> 쓰다 만 글. 메모리에만 둔다
         self.sending = {}      # (컴퓨터, key) -> 보내는 중인 글. 확인하는 동안은 (보내기 전 worked, 그만 볼 때, 글)
         self.marks = {}        # (컴퓨터, key) -> 고양이가 잠깐 할 말: (색, 큰 말, 작은 말, 그만할 때)
@@ -178,6 +179,7 @@ class App(Continuity):
     def change_machine(self, old, name, address, engines=None):
         """이름이나 주소를 바꾼다. 답 창은 닫지만 쓰던 글과 알던 상태는 남는다."""
         self.close_windows(old)
+        self.draft_origins = {((name, k) if n == old else (n,k)): v for (n,k),v in self.draft_origins.items()}
         self.drafts = {((name, id[1]) if id[0] == old else id): text for id, text in self.drafts.items()}
         self.receipts = {((name, key) if n == old else (n, key)): val for (n, key), val in self.receipts.items()}
         self.mids = {((name, key) if n == old else (n, key)): val for (n, key), val in self.mids.items()}
@@ -191,7 +193,7 @@ class App(Continuity):
             watcher.stop()
             if address != watcher.address:
                 # 주소가 다른 기기에 이전 대화의 초안이 넘어가면 안 된다.
-                for memory in self.drafts, self.receipts, self.marks, self.mids:
+                for memory in self.draft_origins, self.drafts, self.receipts, self.marks, self.mids:
                     for key in [k for k in memory if k[0] == name]:
                         del memory[key]
             self.add_machine(name, address, watcher.every, engines or watcher.engines)
@@ -203,7 +205,7 @@ class App(Continuity):
         self.close_windows(name)
         self.watchers.pop(name).stop()
         del self.trackers[name]
-        for memory in self.drafts, self.marks, self.receipts, self.mids:
+        for memory in self.draft_origins, self.drafts, self.marks, self.receipts, self.mids:
             for id in [id for id in memory if id[0] == name]:
                 del memory[id]
         self.redraw()
@@ -496,6 +498,7 @@ class App(Continuity):
         if not self.begin_delivery(s):
             return
         mid = self.mids[id]
+        self.draft_origins[id] = s.cwd, s.talk
         if s.provider == "codex":
             self.receipts[id] = ("sending", words)
         self.sending[id], before = words, self.trackers[s.machine].worked[s.key]

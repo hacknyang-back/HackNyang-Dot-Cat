@@ -137,6 +137,17 @@ class QueueTest(unittest.IsolatedAsyncioTestCase):
         await self.provider.check_receipts(self.rpc, {A})
         self.assertEqual(self.provider.confirmed, [(cat().key,"started")])
 
+    async def test_receipt_terminal_and_unrelated_cancellation(self):
+        self.assertEqual(await self.provider.enqueue(cat(), WORDS), "queued")
+        mid = self.rpc.submissions[0]["clientUserMessageId"]
+        self.assertFalse(await self.provider.cancel(cat(B),mid))
+        self.assertFalse(await self.provider.cancel(cat(),"other"))
+        self.assertNotIn("thread/queue/delete", self.rpc.calls)
+        self.rpc.turns = [dict(status="failed", items=[dict(type="userMessage",clientId=mid)])]
+        await self.provider.check_receipts(self.rpc,{A})
+        self.assertEqual(self.provider.finished, [(mid,"failed")])
+        self.assertFalse(self.provider.running)
+
     async def test_queue_busy(self):
         self.rpc.rows[A]["status"] = dict(type="active", activeFlags=[])
         self.assertEqual(await self.provider.enqueue(cat(), WORDS), "queued")

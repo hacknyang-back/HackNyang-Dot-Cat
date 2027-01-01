@@ -175,6 +175,13 @@ def load_window(path=None):
         with open(path or WINDOW, encoding="utf-8") as f:
             place = json.load(f)
         good = isinstance(place, dict) and all(type(place.get(k)) is int for k in ("x", "y", "width"))
-        return place if good else {}
+        if not good:
+            return {}
+        for field in ("mini", "alerts", "always_on_top"):
+            if field in place and type(place[field]) is not bool:
+                place.pop(field)
+        if type(place.get("height")) is not int or place["height"] <= 0:
+            place.pop("height", None)
+        return place
     except (OSError, ValueError, RecursionError):
         return {}

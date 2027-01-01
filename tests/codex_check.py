@@ -201,10 +201,23 @@ def exe_check(path):
     child = subprocess.Popen([Path(path).resolve()], cwd=HOME)
     try:
         hwnd = until(lambda: measure.window(child.pid))
-        proxy = until(lambda: next((pid for pid, (parent, name) in realwindow._processes().items()
-                                    if parent == child.pid and name.lower() == "codex.exe"), None))
+        # 먼저 보이는 codex.exe는 --version일 수 있다. 두 번 연속 남은 자식만 고른다.
+        seen = set()
+
+        def persistent():
+            now = {pid for pid, (parent, name) in realwindow._processes().items()
+                   if parent == child.pid and name.lower()=="codex.exe"}
+            overlap = seen & now
+            if seen-now:
+                print("단기 Codex 자식 종료", len(seen-now), flush=True)
+            seen.clear()
+            seen.update(now)
+            return next(iter(overlap), None)
+
+        proxy = until(persistent)
         time.sleep(5)
-        assert measure.window(child.pid) == hwnd and proxy in realwindow._processes()
+        assert measure.window(child.pid) == hwnd, "창이 닫혔거나 바뀜"
+        assert proxy in realwindow._processes(), "공유 proxy 종료"
         assert len(requests) == 4
         ctypes.windll.user32.PostMessageW(ctypes.wintypes.HWND(hwnd), 0x10, 0, 0)
         assert child.wait(timeout=10) == 0

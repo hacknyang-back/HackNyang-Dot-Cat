@@ -38,8 +38,19 @@ def bundle():
     os.makedirs(WORK, exist_ok=True)
     icon = os.path.join(WORK, "dotcat.ico")
     shortcut.icon(icon)
+    version = os.path.join(WORK, "version.txt")
+    numbers = tuple(map(int, config.VERSION.split("."))) + (0,)
+    with open(version, "w", encoding="utf8") as f:
+        f.write(f"""VSVersionInfo(
+            ffi=FixedFileInfo(filevers={numbers}, prodvers={numbers}, fileType=1, OS=0x40004),
+            kids=[StringFileInfo([StringTable('040904B0', [
+                StringStruct('ProductName','HackNyang Dot-Cat'),
+                StringStruct('FileDescription','dot-cat'),
+                StringStruct('ProductVersion','{config.VERSION}'),
+                StringStruct('FileVersion','{config.VERSION}')])]),
+                VarFileInfo([VarStruct('Translation',[1033,1200])])])""")
     command = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--windowed", "--noupx",
-               "--name", "dot-cat", "--icon", icon, "--distpath", DIST, "--workpath", WORK, "--specpath", WORK,
+               "--name", "dot-cat", "--version-file", version, "--icon", icon, "--distpath", DIST, "--workpath", WORK, "--specpath", WORK,
                "--collect-submodules", "asyncssh",   # 이름으로 불러오는 모듈이 있어 PyInstaller가 혼자서는 못 찾는다
                "--add-data", os.path.join(HERE, "hooks.py") + os.pathsep + ".",
                "--add-data", os.path.join(HERE, "codex_history.py") + os.pathsep + "."]
@@ -96,7 +107,8 @@ if __name__ == "__main__":
         shutil.copyfile(os.path.join(HERE, document), os.path.join(FOLDER, document))
     pictures = os.path.join(FOLDER, "docs")
     os.makedirs(pictures, exist_ok=True)
-    for image in ("dress.png", "nodes.png"):
+    for image in ("dress.png", "nodes.png", "desktop-light.png", "desktop-dark.png", "record.png",
+                  "archive.png", "compact.png", "benchmark-v04.jsonl"):
         shutil.copyfile(os.path.join(HERE, "docs", image), os.path.join(pictures, image))
     with open(os.path.join(FOLDER, "README.txt"), "w", encoding="utf-8-sig", newline="\r\n") as f:
         f.write(READ_ME)

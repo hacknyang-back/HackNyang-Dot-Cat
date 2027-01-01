@@ -507,6 +507,40 @@ class AppTest(unittest.TestCase):
         click()
         self.until(lambda: app.root.state() == "normal")
 
+    def test_task_stays_when_the_session_leaves(self):
+        app = self.start("ok")
+        cat = next(c for c in app.cats() if c.cwd.endswith("blog"))
+        words = "  한글 👋\n"*100
+        window = app.edit_task(cat, draft=words)
+        window.title.insert(0, "회귀 확인")
+        window.days.current(2)
+        window.pin.current(1)
+        window.save()
+        self.assertEqual(app.book.get(window.task)["draft"], words)
+        app.remove_machine("ok")
+        archive = app.archive()
+        self.assertTrue(archive.table.selection())
+        archive.find()
+        self.assertIn("미확인", archive.summary["text"])
+        edit = app.edit_task(task=window.task)
+        edit.stage.set("완료")
+        edit.save()
+        self.assertEqual(app.book.get(window.task)["stage"], "완료")
+
+    def test_view_settings_survive_close(self):
+        app = self.start("ok")
+        app.motion.set("멈춤")
+        app.scale.set("작게")
+        app.toggle_mini()
+        app.root.update()
+        app.remember()
+        app.remember()
+        self.assertTrue(config.load_window()["mini"])
+        self.assertEqual(config.load_window()["motion"], "멈춤")
+        app.toggle_mini()
+        app.root.update()
+        self.assertTrue(app.bar.winfo_viewable())
+
     def test_twins_with_one_name_are_told_apart(self):
         app = self.start("ok")
         cats = [cat("idle", "a", "/blog"), cat("idle", "b", "/blog")]
@@ -852,6 +886,11 @@ class ThisPcTest(unittest.TestCase):
     def test_words_arrive_as_they_are(self):
         self.assertEqual(sender.send(None, self.claude.pid, "안녕 🐱\n둘째 \"줄\" $(x)", "s"), "")
         self.assertEqual(self.read(), "|\x1b[200~안녕 🐱\r둘째 \"줄\" $(x)\x1b[201~\x18\r")
+
+    def test_markdown_keeps_indentation(self):
+        text = "  코드 👋\n\tprint('한글 $ & %')  \n"*80
+        self.assertEqual(sender.send(None, self.claude.pid, text, "s"), "")
+        self.assertEqual(self.read(), "|\x1b[200~"+text.replace("\n","\r")+"\x1b[201~\x18\r")
 
     def test_nothing_is_typed_while_it_waits_for_permission(self):
         self.say("waiting")
