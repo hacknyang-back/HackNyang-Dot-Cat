@@ -112,6 +112,7 @@ class App(Continuity):
             select.bind("<<ComboboxSelected>>", lambda _: self.redraw())
         tk.Checkbutton(filters, text="Codex 기록", variable=self.history, command=self.toggle_history,
                        bg=PAPER, activebackground=PAPER, font=(FONT, 8)).pack(side="left")
+        ui.button(filters, "감지 진단", self.diagnostics, "right", 8)
         self.shelf = tk.Frame(self.root, bg=PAPER)  # 고양이가 앉는 자리
         self.shelf.pack(fill="both", expand=True)
         self.scroll = tk.Scrollbar(self.shelf)
@@ -435,7 +436,8 @@ class App(Continuity):
             if now > mark[3]:
                 del self.marks[id]
                 changed = True
-        if changed or self.layout is None or self.dirty and self.root.state() == "normal":
+        self.dirty |= changed or self.layout is None
+        if self.dirty and self.root.state() == "normal":
             self.redraw()
         self.anim_tick += 1
         if (self.root.state() == "normal" and self.motion.get() != "멈춤"
@@ -686,8 +688,10 @@ class App(Continuity):
         if max(y, self.px(140)) != self.cats_h:
             self.cats_h = max(y, self.px(140))
             self.root.after_idle(self.settle)
-        count = {state: sum(s.state == state for s in cats) for state in sessions.ORDER}
-        self.summary.config(text=f"대기 {count['waiting']+count['approval']}   작업 {count['busy']}   응답 {count['done']}")
+        confirmed, unknown, history = sessions.counts(cats)
+        doing = sum(s.state == "busy" for s in cats)
+        waiting = sum(s.state in sessions.WAIT for s in cats)
+        self.summary.config(text=f"확인 {confirmed}  미확인 {unknown}  작업 {doing}  대기 {waiting}")
 
     def draw_cat(self, s, tag, x):
         """고양이 하나를 그림의 위쪽이 0이 되게 그린다. 말은 그 위로, 이름은 그 아래로 자란다."""
@@ -702,8 +706,8 @@ class App(Continuity):
         def short(text, n):
             text = " ".join(text.split())
             return text if len(text)<=n else text[:n-4]+"…"+text[-3:]
-        small = s.detail if s.state in (*BUBBLE, "idle", "unknown") else ""  # 끊긴 까닭은 누르면 보인다
-        if id in self.marks and s.state not in (*sessions.WAIT, "lost", "failed"):
+        small = s.detail if s.state in (*BUBBLE, "idle", "unknown", "running") else ""  # 끊긴 까닭은 누르면 보인다
+        if id in self.marks and s.state not in (*sessions.WAIT, "lost", "unknown", "running", "failed"):
             paint, big, small, _ = self.marks[id]
         y, color = -self.px(9), INK if paint else FAINT
         if small and not self.mini and not s.history:
@@ -775,6 +779,9 @@ class App(Continuity):
             self.others[name] = make()
         return self.others[name]
 
+    def diagnostics(self):
+        return self.open_once("diagnostics", lambda: Diagnostics(self))
+
     def open_nodes(self):
         return self.open_once("nodes", lambda: NodeWindow(self))
 
@@ -784,6 +791,65 @@ class App(Continuity):
     def seen(self, id):
         self.trackers[id[0]].seen(id[1])
         self.redraw()
+
+
+class Diagnostics:
+    def __init__(self, app):
+        self.app = app
+        self.root = tk.Toplevel(app.root)
+        self.root.title("감지 진단")
+        bar = tk.Frame(self.root, bg=PAPER)
+        bar.pack(fill="x")
+        ui.button(bar, "다시 확인", self.check)
+        ui.button(bar, "익명 요약 복사", self.copy, "right")
+        self.body = tk.Text(self.root, width=68, height=23, font=(FONT, 10), wrap="word",
+                            bg=CARD, fg=INK, padx=12, pady=10, relief="flat")
+        scroll = ttk.Scrollbar(self.root, command=self.body.yview)
+        scroll.pack(side="right", fill="y")
+        self.body.config(yscrollcommand=scroll.set)
+        self.body.pack(fill="both", expand=True)
+        self.previous = ""
+        self.refresh()
+
+    def report(self, anonymous):
+        blocks = []
+        for i, (name, watcher) in enumerate(self.app.watchers.items(), 1):
+            title = f"노드 {i}" if anonymous else name
+            rows = self.app.trackers[name].cats.values()
+            lines = [watcher.diagnose(p, rows) for p in watcher.engines]
+            blocks.append(title + "\n" + "\n\n".join(lines))
+        return "\n\n".join(blocks)
+
+    def refresh(self):
+        if self.root.winfo_viewable() or not self.previous:
+            rows = self.report(False)
+            text = (f"필터로 숨김 {len(self.app.cats())-len(self.app.visible())} · 선택하지 않은 AI는 감시하지 않아요.\n"
+                    "쓰기 잠금만 확인한 대화는 원래 창에서 대기 사유를 확인하세요.\n"
+                    "목록 이탈은 종료 확정이 아니에요. 이전 작업은 보관함에서 찾을 수 있어요.\n\n" + rows)
+            if text != self.previous:
+                y = self.body.yview()[0]
+                self.body.config(state="normal")
+                self.body.delete("1.0", "end")
+                self.body.insert("1.0", text)
+                self.body.yview_moveto(y)
+                self.body.config(state="disabled")
+                self.previous = text
+        self.root.after(1500, self.refresh)
+
+    def copy(self):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(self.report(True))
+
+    def check(self):
+        for watcher in self.app.watchers.values():
+            for p, provider in watcher.providers.items():
+                if p == "codex":
+                    provider.next_probe = provider.next_writer = 0
+                elif watcher.node:
+                    watcher.node.force = True
+                else:
+                    provider.source.last = None
+                watcher.wakes[p].set()
 
 
 def main():
