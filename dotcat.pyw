@@ -409,8 +409,8 @@ class App(Continuity):
             if engine == "codex":
                 confirmed = watcher.providers[engine].confirmed
                 while confirmed:
-                    key, outcome = confirmed.pop(0)
-                    self.codex_result((watcher.machine, key), outcome)
+                    key, mid, outcome = confirmed.pop(0)
+                    self.codex_result((watcher.machine, key), mid, outcome)
                 finished = watcher.providers[engine].finished
                 while finished:
                     self.outcome(*finished.pop(0))
@@ -511,15 +511,17 @@ class App(Continuity):
             except Exception:  # 여기서 스레드가 죽으면 "넣는 중…"에 영영 멈춘다
                 why = "uncertain" if s.provider == "codex" else "no-answer"
             if s.provider == "codex":
-                self.calls.put(lambda: self.codex_result(id, why, True))
+                self.calls.put(lambda: self.codex_result(id, mid, why, True))
             else:
                 self.calls.put(lambda: self.delivered(id, why, words, before))
         if not self.background(work):
             self.receipts.pop(id, None)
             self.give_up(id, "overload", words)
 
-    def codex_result(self, id, result, reply=False):
-        if reply:
+    def codex_result(self, id, mid, result, reply=False):
+        if self.mids.get(id) != mid:
+            return
+        if reply or result == "started":
             self.sending.pop(id, None)
         if id not in self.receipts:
             return

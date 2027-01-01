@@ -297,6 +297,16 @@ stream_max_retries = 0
         assert remote.wait(vm.cancel(target, mid), 10)
         assert not remote.wait(owner.call("thread/queue/list", threadId=ids[0]), 5)["data"]
         print("잘못된 작업 중단 없이 대기 중인 글만 취소", flush=True)
+        assert vm.send(target, "원래 CLI에서 삭제할 예약") == "queued"
+        external = next(iter(vm.receipts))[1]
+        entry, = remote.wait(owner.call("thread/queue/list", threadId=ids[0]), 5)["data"]
+        assert entry["clientUserMessageId"] == external
+        assert remote.wait(owner.call("thread/queue/delete", threadId=ids[0], queuedSubmissionId=entry["id"]),5)["deleted"]
+        assert not remote.wait(vm.release_missing(target,external),10)
+        assert vm.send(target, NEXT) == "pending"
+        missing = vm
+        vm = Codex("ssh", node, lambda: None)
+        assert vm.ask()
         assert vm.send(target, NEXT) == "queued"
         saved = dict(vm.receipts)
         vm.close()
@@ -311,6 +321,13 @@ stream_max_retries = 0
         print("작업 중 예약 확인", flush=True)
         release.set()
         until(lambda: len(requests) == 2 and first().state == "idle" and vm.ask() and vm.confirmed)
+        try:
+            idle = next(s for s in missing.ask() if s.talk==ids[0])
+            assert remote.wait(missing.release_missing(idle,external),10)
+            assert not missing.receipts and len(requests)==2
+            print("외부 삭제 뒤 활동 중 잠금 유지, 대조 후 해제, 재전송 없음",flush=True)
+        finally:
+            missing.close()
         data = remote.wait(owner.call("thread/turns/list", threadId=ids[0], itemsView="full", limit=2), 6)["data"]
         assert [i["content"][0]["text"] for turn in data for i in turn["items"]
                 if i["type"] == "userMessage"] == [NEXT, WORDS]

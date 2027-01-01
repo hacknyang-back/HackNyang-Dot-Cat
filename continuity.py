@@ -104,7 +104,7 @@ class Continuity:
                 watcher = self.watchers[id[0]]
                 watcher.pending = {k:v for k,v in watcher.pending.items() if v[0] != mid}
 
-    def cancel_queue(self, window):
+    def cancel_queue(self, window, release=False):
         s, id = window.session(), window.id
         mid = self.mids.get(id)
         if not s or not mid or id in self.cancelling or id in self.sending:
@@ -118,9 +118,17 @@ class Continuity:
                 window.note.config(text="직접 확인 후 잠금을 풀었어요.")
                 self.redraw()
             return
-        if not messagebox.askyesno("예약 취소", "아직 시작하지 않은 이 예약을 취소할까요?", parent=window.root):
+        if (s.cwd, s.talk) != (window.origin.cwd, window.origin.talk):
+            window.note.config(text="대상 경로가 바뀌었어요. 원래 대화를 확인하세요.")
             return
-        if self.mids.get(id) != mid or s != window.session():
+        title = "전송 잠금 해제" if release else "예약 취소"
+        question = ("원래 CLI에서 대화와 대기열을 모두 확인했나요?\n"
+                    "서버에서 이 요청을 찾지 못하면 잠금만 풀어요. 이미 실행됐을 수 있어요.\n"
+                    "글을 다시 보내거나 진행 중인 일을 멈추지 않아요." if release else
+                    "아직 시작하지 않은 이 예약을 취소할까요?")
+        if not messagebox.askyesno(title, question, default="no", parent=window.root):
+            return
+        if self.mids.get(id) != mid or id in self.cancelling or s != window.session():
             return
         self.cancelling.add(id)
         provider = window.provider
@@ -130,17 +138,22 @@ class Continuity:
             if self.mids.get(id) != mid:
                 return
             if ok:
-                self.record_result(id, "cancelled")
+                self.record_result(id, "released" if release else "cancelled")
                 self.receipts.pop(id, None)
                 self.marks.pop(id, None)
                 self.redraw()
             if id in self.windows:
-                self.windows[id].note.config(text="예약 취소 확인" if ok else "취소 미확인 · 원래 CLI를 확인하세요.")
+                if release:
+                    text = "잠금만 풀었어요. 재전송하지 않았어요." if ok else "해제 보류 · 연결, 큐와 최근 실행을 확인하세요."
+                else:
+                    text = "예약 취소 확인" if ok else "취소 미확인 · 원래 CLI를 확인하세요."
+                self.windows[id].note.config(text=text)
 
         def work():
             try:
                 import remote
-                ok = remote.wait(provider.cancel(s, mid), 12)
+                action = provider.release_missing if release else provider.cancel
+                ok = remote.wait(action(s, mid), 15)
             except Exception:
                 ok = False
             self.calls.put(lambda: done(ok))

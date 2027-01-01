@@ -135,7 +135,7 @@ class QueueTest(unittest.IsolatedAsyncioTestCase):
         self.rpc.turns[0]["items"][0]["clientId"] = self.rpc.submissions[0]["clientUserMessageId"]
         self.provider.receipts[next(iter(self.provider.receipts))] = True, 0
         await self.provider.check_receipts(self.rpc, {A})
-        self.assertEqual(self.provider.confirmed, [(cat().key,"started")])
+        self.assertEqual(self.provider.confirmed, [(cat().key,self.rpc.submissions[0]["clientUserMessageId"],"started")])
 
     async def test_receipt_terminal_and_unrelated_cancellation(self):
         self.assertEqual(await self.provider.enqueue(cat(), WORDS), "queued")
@@ -173,8 +173,55 @@ class QueueTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.provider.enqueue(cat(), WORDS), "pending")
         with patch("codex_provider.time.monotonic", return_value=time.monotonic()+5):
             await self.provider.check_receipts(self.rpc, {A})
-        self.assertEqual(self.provider.confirmed, [(cat().key, "queued")])
+        self.assertEqual(self.provider.confirmed, [(cat().key, self.rpc.submissions[0]["clientUserMessageId"], "queued")])
         self.assertEqual(len(self.rpc.submissions), 1)
+
+    async def test_external_deletion_requires_empty_queue_and_idle(self):
+        mid = str(uuid.uuid4())
+        await self.provider.enqueue(cat(), WORDS, mid)
+        self.assertFalse(await self.provider.release_missing(cat(), mid))
+        self.rpc.submissions.clear()
+        self.rpc.rows[A] = row(status=dict(type="active", activeFlags=["waitingOnApproval"]))
+        self.assertFalse(await self.provider.release_missing(cat(), mid))
+        self.rpc.rows[A] = row()
+        self.assertFalse(await self.provider.release_missing(cat(B), mid))
+        self.assertFalse(await self.provider.release_missing(replace(cat(),cwd="/other"), mid))
+        self.assertTrue(await self.provider.release_missing(cat(), mid))
+        self.assertFalse(self.provider.receipts)
+        self.assertEqual(self.rpc.calls.count("thread/queue/add"),1)
+        self.assertNotIn("thread/queue/delete",self.rpc.calls)
+
+    async def test_no_unlock_if_started_or_in_another_page(self):
+        mid = str(uuid.uuid4())
+        await self.provider.enqueue(cat(), WORDS, mid)
+        original = self.rpc.call
+
+        async def paged(method, **params):
+            if method == "thread/queue/list" and not params.get("cursor"):
+                return dict(data=[], nextCursor="more")
+            return await original(method, **params)
+        self.rpc.call = paged
+        self.assertFalse(await self.provider.release_missing(cat(), mid))
+        self.rpc.submissions.clear()
+        self.rpc.turns = [dict(status="completed",items=[dict(type="userMessage",clientId=mid)])]
+        self.assertFalse(await self.provider.release_missing(cat(), mid))
+        self.assertIn((A,mid),self.provider.receipts)
+
+    async def test_incomplete_queue_never_unlocks(self):
+        mid = str(uuid.uuid4())
+        await self.provider.enqueue(cat(), WORDS, mid)
+        self.rpc.submissions[:] = [dict(id="Q")]
+        with self.assertRaises(KeyError):
+            await self.provider.release_missing(cat(), mid)
+        self.assertIn((A,mid),self.provider.receipts)
+
+    async def test_old_confirmation_does_not_unlock_new_request(self):
+        from types import SimpleNamespace
+        key = ("Windows",cat().key)
+        app = SimpleNamespace(mids={key:"new"},sending={key:"new text"},receipts={key:("sending","new text")})
+        demo.load_app().App.codex_result(app,key,"previous","started",True)
+        self.assertEqual(app.sending[key],"new text")
+        self.assertEqual(app.receipts[key],("sending","new text"))
 
     async def test_explicit_rejection(self):
         self.rpc.failure = Rejected

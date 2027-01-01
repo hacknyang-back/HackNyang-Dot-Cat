@@ -387,6 +387,60 @@ class Codex:
             finally:
                 self.wake()
 
+    async def queue_ids(self, rpc, uid, mid):
+        """취소·잠금 해제 시 마지막 쪽까지 확인한다. 일부만 봤으면 미확인이다."""
+        cursor = None
+        matches = []
+        for _ in range(10):
+            page = await rpc.call("thread/queue/list", threadId=uid, limit=50, cursor=cursor)
+            if not isinstance(page["data"], list):
+                raise ValueError
+            for entry in page["data"]:
+                if (not isinstance(entry["id"], str) or not entry["id"] or
+                        not isinstance(entry["clientUserMessageId"], str) or not entry["clientUserMessageId"]):
+                    raise ValueError
+                if entry.get("clientUserMessageId") == mid:
+                    matches.append(entry["id"])
+            cursor = page.get("nextCursor")
+            if cursor is None:
+                return matches
+            if not isinstance(cursor, str) or not cursor:
+                break
+        raise ValueError
+
+    async def release_missing(self, s, mid):
+        """사용자가 원래 CLI를 대조한 뒤에만 호출. 큐를 변경하거나 글을 보내지 않는다."""
+        from codex_rpc import BeforeFirstMessage
+        import sender
+        async with self.lock:
+            rpc = self.rpc
+            key = s.talk, mid
+            if (self.stopped or key not in self.receipts or s.machine != self.machine
+                    or s.provider != "codex" or s.key != "codex:"+s.talk or not UUID.fullmatch(s.talk)
+                    or sender.why_not(s) or s.state not in ("idle", "done", "stopped")
+                    or rpc.version not in QUEUE_VERSIONS or s.talk not in await loaded(rpc)):
+                return False
+            current, _ = await read_one(rpc, self.machine, s.talk)
+            if current.cwd != s.cwd or current.block or current.state != "idle":
+                return False
+            if await self.queue_ids(rpc, s.talk, mid):
+                return False
+            try:
+                turns = await list_turns(rpc, s.talk, "summary", 8)
+            except BeforeFirstMessage:
+                turns = []
+            if any(item.get("type") == "userMessage" and item.get("clientId") == mid
+                   for turn in turns for item in turn["items"]):
+                self.wake()
+                return False
+            latest, _ = await read_one(rpc, self.machine, s.talk)
+            if (latest.state != "idle" or latest.cwd != s.cwd or latest.block
+                    or await self.queue_ids(rpc, s.talk, mid) or self.stopped or self.rpc is not rpc
+                    or rpc.closed or key not in self.receipts):
+                return False
+            del self.receipts[key]
+            return True
+
     async def cancel(self, s, mid):
         """실제로 아직 줄에 서 있는 내 요청만 지운다. 이미 시작한 턴은 중단하지 않는다."""
         async with self.lock:
@@ -399,9 +453,8 @@ class Codex:
             current, _ = await read_one(rpc, self.machine, s.talk)
             if current.cwd != s.cwd or current.block:
                 return False
-            page = await rpc.call("thread/queue/list", threadId=s.talk, limit=50)
-            ids = [r["id"] for r in page["data"] if r.get("clientUserMessageId") == mid]
-            if len(ids) != 1 or not ids[0] or self.stopped or rpc is not self.rpc:
+            ids = await self.queue_ids(rpc, s.talk, mid)
+            if len(ids) != 1 or key not in self.receipts or self.stopped or rpc is not self.rpc:
                 return False
             reply = await rpc.call("thread/queue/delete", threadId=s.talk, queuedSubmissionId=ids[0])
             if reply.get("deleted") is True:
@@ -410,6 +463,7 @@ class Codex:
             return False
 
     async def check_receipts(self, rpc, ids):
+        from codex_rpc import BeforeFirstMessage
         if self.lock.locked():
             return
         for key, due in list(self.running.items()):
@@ -428,20 +482,24 @@ class Codex:
                 continue
             self.receipts[key] = queued, time.monotonic()+4
             try:
-                turns = await list_turns(rpc, uid, "summary", 4)
+                try:
+                    turns = await list_turns(rpc, uid, "summary", 4)
+                except BeforeFirstMessage:
+                    turns = []
+                if key not in self.receipts or self.rpc is not rpc or self.lock.locked():
+                    continue
                 if any(item.get("type") == "userMessage" and item.get("clientId") == mid
                        for turn in turns for item in turn["items"]):
-                    if key not in self.receipts:
-                        continue
                     del self.receipts[key]
                     self.running[key] = time.monotonic()+4
                     self.check_terminal(key, turns)
-                    self.confirmed.append(("codex:"+uid, "started"))
+                    self.confirmed.append(("codex:"+uid, mid, "started"))
                 elif not queued:
                     page = await rpc.call("thread/queue/list", threadId=uid, limit=50)
-                    if any(row.get("clientUserMessageId") == mid for row in page["data"]):
+                    if (key in self.receipts and self.rpc is rpc and not self.lock.locked()
+                            and any(row.get("clientUserMessageId") == mid for row in page["data"])):
                         self.receipts[key] = True, time.monotonic()+4
-                        self.confirmed.append(("codex:"+uid, "queued"))
+                        self.confirmed.append(("codex:"+uid, mid, "queued"))
             except Exception:
                 continue  # 연결이 돌아오면 읽기만 재시도한다.
 

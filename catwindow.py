@@ -34,6 +34,8 @@ class CatWindow:
         self.cancel = self.button(details, "예약 취소" if s.provider == "codex" else "입력 확인",
                                   lambda: app.cancel_queue(self), "right")
         self.cancel.pack_forget()
+        self.unlock = self.button(details, "대조 후 해제", lambda: app.cancel_queue(self, release=True), "right")
+        self.unlock.pack_forget()
         self.path = tk.Entry(details, font=(FONT, 8), relief="flat", readonlybackground=PAPER, fg=FAINT)
         self.path.insert(0, s.cwd)
         self.path.config(state="readonly")
@@ -156,8 +158,11 @@ class CatWindow:
         if receipt != getattr(self, "receipt", None):
             if receipt in ("queued", "uncertain"):
                 self.cancel.pack(side="right", before=self.path)
+                if self.origin.provider == "codex":
+                    self.unlock.pack(side="right", before=self.path)
             else:
                 self.cancel.pack_forget()
+                self.unlock.pack_forget()
         self.receipt = receipt
         if why and not busy and self.note["text"] in ("", *map(self.explain, sender.WHY_NOT)):
             self.note.config(text=self.explain(why))
