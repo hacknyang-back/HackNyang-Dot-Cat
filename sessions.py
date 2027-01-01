@@ -322,8 +322,13 @@ class Tracker:
         if s.state in working and old and old.latest:
             s = replace(s, latest=old.latest)
         if s.state == "running":
+            # 긴 턴 도중 색인을 잠깐 읽지 못해도 비교 기준까지 지우지 않는다.
+            # 이전 결과를 현재 완료로 표시하지 않고, 같은 창의 다음 확인에만 쓴다.
+            if (not s.latest and old and old.block == "writer" and old.cwd == s.cwd and old.latest):
+                self.done.discard(s.key)
+                return replace(s, latest=old.latest)
             if (old and old.latest and s.latest and old.latest != s.latest
-                    and s.latest[1] == "completed" and not old.history):
+                    and s.latest[1] == "completed" and not old.history and old.cwd == s.cwd):
                 self.done.add(s.key)
             if s.latest and s.latest[1] == "completed" and s.key in self.done:
                 return replace(s, state="done")

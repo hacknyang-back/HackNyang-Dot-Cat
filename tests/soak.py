@@ -155,11 +155,14 @@ def run(path, seconds, stream=False, baseline=False):
                     assert private.child.poll() is None
                     assert private.call("thread/read", threadId=private.uid, includeTurns=False)["thread"]["status"]["type"] == phase
                     assert user.SendMessageTimeoutW(hwnd, 0, 0, 0, 2, 3000, None)
-                    emit("resources", t=round(elapsed, 3), asks=queries, payload=payload, **footprint.tree(child.pid))
+                    emit("resources", t=round(elapsed, 3), asks=queries, payload=payload,
+                         turn_wal=(HOME/".codex/thread_history_1.sqlite-wal").is_file(), **footprint.tree(child.pid))
                     due += 60
                 if flip and elapsed > seconds+max(filter(None, initial)):
                     break
                 time.sleep(.2 if pending else 1)
+            emit("monitor", elapsed=round(elapsed, 3), samples=samples, misses=misses,
+                 local_mismatch=false, changes=len(delays), peak=max(delays, default=0), recoveries=recoveries)
             assert queries > seconds/4 and len(fixture.requests) == 1
             if stream and not baseline:
                 then = time.monotonic()

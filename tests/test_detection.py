@@ -124,6 +124,27 @@ class Discovery(unittest.IsolatedAsyncioTestCase):
 
 
 class Recovery(unittest.TestCase):
+    def test_long_turn_survives_missing_history_index(self):
+        tracker = sessions.Tracker("Windows")
+        source = replace(cat(), state="running", block="writer", capabilities=())
+        progress = replace(source, latest=("t","inProgress"))
+        done = replace(source, latest=("t","completed"))
+        self.assertFalse(tracker.update([progress]))
+        for _ in range(1600):
+            self.assertFalse(tracker.update([source]))
+            self.assertEqual(tracker.cats[source.key].state, "running")
+        notice, = tracker.update([done])
+        self.assertEqual(notice.state, "done")
+        self.assertTrue(sender.why_not(notice))
+        self.assertFalse(tracker.update([done]))
+        self.assertFalse(tracker.update([source]))
+        self.assertFalse(tracker.update([done]))
+        tracker.seen(source.key)
+        self.assertFalse(tracker.update([source]))
+        self.assertFalse(tracker.update([done]))
+        tracker.update([progress])
+        self.assertFalse(tracker.update([replace(done, cwd="another")]))
+
     def test_first_ssh_snapshot_precedes_slow_writer_only_once(self):
         client = cx.Codex("lab", object(), lambda: None)
         client.has_locks = True
