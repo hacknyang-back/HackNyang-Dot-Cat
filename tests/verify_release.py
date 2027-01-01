@@ -1,4 +1,4 @@
-"""공식 0.3.0 ZIP, 0.4.0 ZIP, 태그 CI에 표시된 SHA-256을 순서대로 받는다.
+"""공식 0.4.0 ZIP, 0.4.1 ZIP, 태그 CI에 표시된 SHA-256을 순서대로 받는다.
 
 함께 받은 .sha256 및 내부 exe 해시도 대조한다. 매번 임시 홈에 풀고 그 안에서만 실행한다.
 """
@@ -15,9 +15,10 @@ import zipfile
 
 import safe
 import config
+import journal
 import measure
 
-BASE_SHA = "283b3a08542be86b7a0069b1543d9f8c87a77591684defc443ed66e722f91b99"
+BASE_SHA = "8574e1bc93e220cd83c82a6c1e54cd2648bc2c70d2986fe686226cb6de4efe12"
 
 
 def digest(path):
@@ -48,8 +49,8 @@ def check_version(exe):
     data, length = ctypes.POINTER(ctypes.c_uint32)(), ctypes.c_uint()
     assert version.VerQueryValueW(buffer, "\\", ctypes.byref(data), ctypes.byref(length))
     assert length.value >= 24 and data[0] == 0xfeef04bd
-    assert (data[4], data[5]) == (4, 0)
-    print("ProductVersion 0.4.0.0", flush=True)
+    assert (data[4], data[5]) == (4, 65536)
+    print("ProductVersion 0.4.1.0", flush=True)
 
 
 def run(exe, name, home, minimize=False):
@@ -99,16 +100,28 @@ def main(old_zip, new_zip, expected):
     kept = {k:k.read_bytes() for k in (data/"config.json", data/"looks.json")}
     (home/".claude/sessions").mkdir(parents=True)
     (home/"claude.cmd").write_text('@if "%1"=="--version" (echo 2.1.358) else (echo [])\n')
-    run(old, "0.3.0", home)
+    run(old, "0.4.0", home)
+    assert (data/"tasks.sqlite3").is_file()
+    # 0.4.0이 만든 DB에 합성 작업과 미확인 예약을 남긴다. CLI에는 전달하지 않는다.
+    book = journal.Journal()
+    key = journal.node_key(None), "codex", "00000000-0000-4000-8000-000000000001", "D:/test"
+    book.save(key, "시험", title="이전 작업", stage="보류", project="호환", pin=2, draft="초안", days=7)
+    book.outcome(book.reserve(key), "uncertain")
+    def snapshot(db):
+        return [[tuple(row) for row in db.execute("SELECT * FROM "+table+" ORDER BY rowid")]
+                for table in ("tasks","projects","events","delivery")]
+    saved = snapshot(book.db)
+    assert all(saved)
+    book.db.close()
     for second in (False, True):
-        run(new, "0.4.0", home, second)
+        run(new, "0.4.1", home, second)
         assert all(k.read_bytes() == v for k,v in kept.items())
         assert config.load_window()["always_on_top"] is False
         assert (data/"tasks.sqlite3").is_file()
         db = sqlite3.connect(data/"tasks.sqlite3")
         try:
             assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-            assert not db.execute("SELECT * FROM tasks").fetchall()
+            assert snapshot(db) == saved
         finally:
             db.close()
     print("upgrade OK")

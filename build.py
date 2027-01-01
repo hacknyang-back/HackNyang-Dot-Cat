@@ -26,6 +26,7 @@ _internal 폴더는 exe와 함께 있어야 합니다. 폴더째 옮기세요.
 
 설정은 이 폴더가 아니라 %LOCALAPPDATA%\\dot-cat 에 있습니다. 새 버전을 다른 폴더에 풀어도 설정은 남습니다.
 Claude Code와 Codex CLI를 [노드]에서 고르세요. 사용법과 제한은 README.md, STATUS.md에서 확인하세요.
+[감지 진단]에서 노드별 확인 시각과 빠진 이유를 살펴보세요. 쓰기 잠금으로 확인한 대화는 읽기 전용입니다.
 Codex 공유 서버 0.180.0만 다음 일을 예약할 수 있습니다. 승인과 질문은 원래 CLI에서 처리하세요.
 대기열 등록과 작업 시작은 따로 표시합니다. 등록 미확인 때는 대화를 확인하기 전까지 다시 보내지 마세요.
 작업 기록과 직접 보관한 초안은 설정 폴더의 tasks.sqlite3에 평문으로 남습니다.
@@ -111,7 +112,7 @@ if __name__ == "__main__":
     pictures = os.path.join(FOLDER, "docs")
     os.makedirs(pictures, exist_ok=True)
     for image in ("dress.png", "nodes.png", "desktop-light.png", "desktop-dark.png", "record.png",
-                  "archive.png", "compact.png", "queue.png", "benchmark-v04.jsonl"):
+                  "archive.png", "compact.png", "queue.png", "benchmark-v04.jsonl", "measurements-041.json"):
         shutil.copyfile(os.path.join(HERE, "docs", image), os.path.join(pictures, image))
     with open(os.path.join(FOLDER, "README.txt"), "w", encoding="utf-8-sig", newline="\r\n") as f:
         f.write(READ_ME)

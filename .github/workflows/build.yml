@@ -52,6 +52,8 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 tests/node_check.py
+      - name: 실제 Codex 0.180.0과 SSH 읽기 전용 감지 (루프백 모의 응답)
+        run: timeout 180 python3 tests/linux_codex.py
       - name: 그룹이 다른 셸에서 켠 claude (진짜 tmux와 sshd)
         run: python3 tests/tmux_check.py
 

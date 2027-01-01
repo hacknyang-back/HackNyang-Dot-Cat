@@ -18,7 +18,7 @@ import config
 
 MAX_FRAME = 8 * 1024 * 1024
 EVENTS = {"thread/started", "thread/closed", "thread/status/changed", "thread/queue/changed",
-          "turn/started", "turn/completed"}
+          "turn/started", "turn/completed", "thread/compacted", "thread/archived", "thread/unarchived"}
 # 감시 경로에서 새 세션이나 모델 요청을 만들 수 없게 한다.
 METHODS = {"initialize", "thread/loaded/list", "thread/list", "thread/read", "thread/turns/list",
            "thread/queue/add", "thread/queue/list", "thread/queue/delete"}
@@ -107,8 +107,13 @@ class Proxy:
         # 서버 요청(승인 등)은 절대 응답하지 않는다. 알림에는 본문을 보관하지 않는다.
         if "method" in message:
             if "id" not in message and message["method"] in EVENTS:
-                uid = message.get("params", {}).get("threadId")
-                if self.changed is not None and isinstance(uid, str) and len(uid) == 36 and len(self.changed) < 100:
+                params = message.get("params") or {}
+                if not isinstance(params, dict):
+                    return
+                uid = params.get("threadId")
+                if not uid and isinstance(params.get("thread"), dict):
+                    uid = params["thread"].get("id")
+                if self.changed is not None and isinstance(uid, str) and len(uid) == 36 and len(self.changed) < 1000:
                     self.changed.add(uid)
                 self.wake()
             return

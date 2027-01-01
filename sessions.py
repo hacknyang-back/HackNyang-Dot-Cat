@@ -44,9 +44,9 @@ find_pane() {
 }
 '''
 
-ORDER = ["approval", "waiting", "done", "failed", "stopped", "busy", "unknown", "lost", "idle"]
+ORDER = ["approval", "waiting", "done", "failed", "stopped", "busy", "running", "unknown", "lost", "idle"]
 WAIT = ("waiting", "approval")
-LABEL = {"waiting": "답 기다려요!", "done": "응답 종료", "busy": "일하는 중", "unknown": "모름",
+LABEL = {"waiting": "답 기다려요!", "done": "응답 종료", "busy": "일하는 중", "unknown": "실행 미확인", "running": "실행 중",
          "lost": "연결 끊김", "stopped": "중단됨", "idle": "쉬는 중", "approval": "승인 대기", "failed": "실패"}
 WAITING_FOR = {"permission prompt": "허락을 기다려요", "input needed": "질문에 답해 주세요",
                "sandbox request": "샌드박스 허락을 기다려요", "worker request": "작업자 요청을 기다려요",
@@ -75,6 +75,36 @@ class Session:
     @property
     def engine(self):
         return self.provider.capitalize()
+
+
+def unconfirmed(s, detail):
+    return replace(s, state="unknown", detail=detail, block="read-only", capabilities=())
+
+
+class Presence:
+    """수집기마다 따로 둔다. 성공한 목록에서 두 번 연속 사라질 때만 놓아준다."""
+
+    def __init__(self):
+        self.last = {}
+        self.missing = set()
+        self.departures = 0
+
+    def merge(self, rows, hidden=(), incomplete=False):
+        present = {s.key:s for s in rows if not s.history}
+        pids = {s.pid for s in present.values() if s.pid}
+        talks = {s.talk for s in present.values() if s.talk}
+        missing = set()
+        for key, old in self.last.items():
+            if key in present or old.talk in hidden or old.talk in talks or old.pid in pids:
+                continue
+            if key in self.missing and not incomplete:
+                self.departures += 1
+                continue
+            present[key] = unconfirmed(old, "목록 누락 · 재확인 중")
+            missing.add(key)
+        self.missing = missing if not incomplete else self.missing & missing
+        self.last = present
+        return [*present.values(), *(s for s in rows if s.history and s.key not in present)]
 
 
 class ProbeError(Exception):
@@ -142,13 +172,17 @@ class Here:
 
     @staticmethod
     def hint():
-        sessions = os.path.join(HOME, ".claude", "sessions")
+        root = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
+        sessions = os.path.join(root, "sessions")
         paths = glob.glob(os.path.join(sessions, "*.json"))
-        alive = [born(int(name)) for name in (os.path.basename(p)[:-5] for p in paths) if name.isdigit()]
-        paths += [sessions, *glob.glob(os.path.join(HOME, ".claude/jobs/*/state.json")),
+        alive = [born(int(name)) for name in (os.path.basename(p)[:-5] for p in paths)
+                 if name.isascii() and name.isdigit() and len(name) <= 10 and int(name) <= 0xffffffff]
+        if os.path.isdir(sessions):
+            paths.append(sessions)
+        paths += [*glob.glob(os.path.join(root, "jobs/*/state.json")),
                   *glob.glob(os.path.join(HOME, HOOK_FILES))]
         try:
-            return [(p, os.stat(p).st_mtime_ns) for p in paths] + alive
+            return [root] + [(p, os.stat(p).st_mtime_ns) for p in paths] + alive
         except OSError:
             return None  # 그 사이에 지워졌다. 물어보면 된다
 
@@ -174,9 +208,36 @@ def parse(machine, text, code=0, notes=""):
         rows = json.loads(text)
         if not isinstance(rows, list) or len(rows) > 256:
             raise ValueError
-        return [_session(machine, entry, turns, blocked) for entry in rows]
+        found = {}
+        invalid = 0
+        for entry in rows:
+            try:
+                s = _session(machine, entry, turns, blocked)
+            except (ValueError, TypeError, AttributeError):
+                invalid += 1
+                continue
+            # --all에서 같은 대화가 작업과 대화형 창 양쪽에 있어도 한 번만 보인다.
+            key = s.talk or s.key
+            old = found.get(key)
+            if not old or old == s:
+                found[key] = s
+            elif (s.pid and s.pid == old.pid and s.state == old.state and s.cwd == old.cwd
+                  and {old.block, s.block} == {"background", ""}):
+                if not s.block:
+                    found[key] = s
+            else:
+                found[key] = unconfirmed(old, "같은 대화 ID 중복")
+        if invalid and not found:
+            raise ValueError
+        return ClaudeRows(found.values(), invalid)
     except (ValueError, TypeError, AttributeError, RecursionError):
         raise ProbeError("unknown", "알 수 없는 답이 왔어요")
+
+
+class ClaudeRows(list):
+    def __init__(self, rows, invalid):
+        super().__init__(rows)
+        self.invalid = invalid
 
 
 def _session(machine, entry, turns, blocked):
@@ -197,6 +258,8 @@ def _session(machine, entry, turns, blocked):
     else:
         now = status if status in ("busy", "idle") else "unknown"
     why, pid, talk, short_id = get("waitingFor", str, ""), get("pid", int, 0), get("sessionId", str, ""), get("id", str, "")
+    if not 0 <= pid <= 0xffffffff:
+        raise ValueError
     detail = WAITING_FOR.get(why, why) if now == "waiting" else ""
     if now == "waiting" and why in ("permission prompt", "sandbox request"):
         now = "approval"
@@ -258,6 +321,19 @@ class Tracker:
             self._works(s.key)
         if s.state in working and old and old.latest:
             s = replace(s, latest=old.latest)
+        if s.state == "running":
+            # 긴 턴 도중 색인을 잠깐 읽지 못해도 비교 기준까지 지우지 않는다.
+            # 이전 결과를 현재 완료로 표시하지 않고, 같은 창의 다음 확인에만 쓴다.
+            if (not s.latest and old and old.block == "writer" and old.cwd == s.cwd and old.latest):
+                self.done.discard(s.key)
+                return replace(s, latest=old.latest)
+            if (old and old.latest and s.latest and old.latest != s.latest
+                    and s.latest[1] == "completed" and not old.history and old.cwd == s.cwd):
+                self.done.add(s.key)
+            if s.latest and s.latest[1] == "completed" and s.key in self.done:
+                return replace(s, state="done")
+            self.done.discard(s.key)
+            return s
         if s.state == "idle" and s.latest and s.latest[1] == "completed":
             if old and not old.history and old.latest != s.latest and (old.state in working or old.latest):
                 self.done.add(s.key)
@@ -265,7 +341,7 @@ class Tracker:
                     self._works(s.key)
             if s.key in self.done:
                 return replace(s, state="done")
-        elif s.state != "lost":
+        elif s.state not in ("lost", "unknown"):
             self.done.discard(s.key)
         if not old and s.state in ("failed", "stopped"):
             self.notified[s.key] = s.state, s.latest
@@ -335,24 +411,49 @@ class Tracker:
         self.done.discard(key)
         if key in self.cats and (self.cats[key].state == "done" or
                                  self.cats[key].state in ("stopped", "failed") and self.cats[key].provider == "claude"):
-            self.cats[key] = replace(self.cats[key], state="idle")
+            s = self.cats[key]
+            self.cats[key] = replace(s, state="running" if s.block == "writer" else "idle")
+
+
+def counts(rows):
+    confirmed = unknown = history = 0
+    for s in rows:
+        if not s.key:
+            continue
+        if s.history:
+            history += 1
+        elif s.state in ("lost", "unknown"):
+            unknown += 1
+        elif s.provider == "claude" and not s.pid and s.state in ("idle", "done", "stopped", "failed"):
+            continue
+        else:
+            confirmed += 1
+    return confirmed, unknown, history
 
 
 def folder_names(sessions):
     """이름표에 쓸 폴더 이름. 겹치면 윗폴더를 붙이고, 같은 폴더면 번호를 붙인다."""
-    parts = {id(s): [p for p in s.cwd.replace("\\", "/").split("/") if p] for s in sessions}
-    names = {}
+    groups, names = {}, {}
     for s in sessions:
-        mine = parts[id(s)]
-        others = [parts[id(o)] for o in sessions if o is not s and o.machine == s.machine and parts[id(o)] != mine]
-        depth = 1
-        while depth < len(mine) and any(o[-depth:] == mine[-depth:] for o in others):
-            depth += 1
-        name = "/".join(mine[-depth:])
-        twins = sorted(o.key for o in sessions if o.machine == s.machine and parts[id(o)] == mine)
-        if name and len(twins) > 1:
-            name += f" #{twins.index(s.key) + 1}"
-        names[s.machine, s.key] = name
+        names[s.machine, s.key] = ""  # 받은 순서를 그대로 유지한다.
+        path = tuple(p for p in s.cwd.replace("\\", "/").split("/") if p)
+        groups.setdefault(s.machine, {}).setdefault(path[::-1], []).append(s.key)
+    for machine, folders in groups.items():
+        # 뒤에서부터 정렬하면 같은 끝부분을 가진 폴더는 서로 이웃한다.
+        paths = sorted(folders)
+        for i, path in enumerate(paths):
+            depth = 1
+            for other in paths[max(0, i-1):i+2]:
+                if other is path:
+                    continue
+                for n, (left, right) in enumerate(zip(path, other), 2):
+                    if left != right:
+                        break
+                    depth = max(depth, n)
+            name = "/".join(reversed(path[:depth]))
+            twins = folders[path]
+            for number, key in enumerate(sorted(twins), 1):
+                names[machine, key] = f"{name} #{number}" if name and len(twins) > 1 else name
     return names
 
 
