@@ -1,5 +1,28 @@
 # DEV_LOG
 
+## 0.4.0 개발판 · 2027-01-01
+
+### 어디서 시작했나
+
+v0.1.0~v0.3.0 태그와 정식 릴리스 목록, 이전 개발 기록과 회귀시험, 남은 항목을 대조했다. feat/v0.2.0, feat/v0.2.1, dev/v0.3.0은 main의 이력에 있다. main d3f4caf 위의 [Windows 수정](https://github.com/hacknyang-back/HackNyang-Dot-Cat/commit/bd10fc9b87bf657b3964e9643fe04f2e63f179f7)에서 dev/v0.4.0을 갈랐다. 검토 시점에 열린 이슈와 PR은 없었다. 이전 STATUS의 미실시 항목은 따로 추적했다.
+
+### 다른 프로그램에서 배운 점
+
+- [OpenBoard의 작업별 기록](https://github.com/igorsyrbu/openboard/blob/24ebdf1b2404a9060c32a4192339c80c792fae20/core/src/db.rs)과 [변경 피드](https://github.com/igorsyrbu/openboard/blob/24ebdf1b2404a9060c32a4192339c80c792fae20/core/src/feed.rs)는 기록의 주체와 순서를 보존한다. 변경 전후 원문을 쌓으면 삭제한 지시도 되살아난다. 도트냥은 사용자·관측·전달·Git을 나누고 메모를 수정하면 편집했다는 사실만 이력에 더한다.
+- [Win-Lite의 애니메이션](https://github.com/Watchdogitsme/Win-lite/blob/91358bad5e646d32be905cf74d9d697360c90213/rust-taskbar/src/anim.rs)은 움직임이 남았는지 돌려준다. Tk에서도 표시 중인 동작만 갱신하고 숨긴 창은 건너뛴다. 그리는 주기와 감시 주기를 따로 둔다. 지금 측정에서는 기존 배포·입력 경로를 전부 바꿀 근거가 부족해 Python/Tk를 유지했다. Rust와의 속도 비교는 하지 않았다.
+- [Cajonera의 서랍](https://github.com/javicordero/cajonera/blob/796222efd8e68fa354248b38aa5d7ceb6a6e0eca/crates/cajonera/src/drawer.rs)은 경로를 모아 두고 작업 직전에 다시 확인한다. 서랍이 메모리에만 있으면 재실행 때 잊는다. 여기서는 선택한 작업의 참조를 보존하고 연결명은 검색에만 쓴다.
+- [Pelican Down의 엔진](https://github.com/myominnoo/pelican-down/blob/43965b7cbd84017a6b4f7b642e60f32bff33d336/src/engine.rs)은 중단 시 진행량과 멈춤 상태를 남긴다. AI 지시를 자동 재시도하면 이미 시작한 일을 다시 시킬 수 있다. 도트냥은 전송 전에 잠금을 커밋하고 재접속 뒤에는 같은 ID의 등록·시작 여부만 다시 읽는다.
+
+### 한 번 보낸 글이 두 번 들어가지 않게
+
+[Codex App Server](https://developers.openai.com/codex/app-server/)의 실험 API는 설치한 0.180.0의 `codex app-server generate-json-schema --experimental` 결과도 함께 확인했다. 큐 삭제에 threadId와 queuedSubmissionId가 필요하다. 먼저 로드된 대화, 경로와 버전, 큐의 clientUserMessageId를 대조한다. deleted가 참일 때만 취소로 기록한다. 시작은 최근 4턴, 결과는 최근 8턴의 같은 ID로 확인한다. 놓친 것은 성공으로 바꾸지 않는다. [Claude CLI의 재개 기능](https://code.claude.com/docs/en/cli-reference)은 명령 복사에만 쓴다. 이 제품의 Claude 콘솔 경로로는 요청별 큐 영수증을 받을 수 없다.
+
+이전에는 재시작하면 예약을 잊었다. 이제 미확인 요청은 별도 테이블에 남는다. 사용자 작업을 지워도 이 잠금은 지워지지 않는다. Claude의 입력 전처리가 코드 앞뒤 공백까지 지우던 문제도 고쳤다. 같은 창에서 경로가 달라지면 기존 초안 전송을 막는다. Git은 단추를 눌렀을 때 별도 스레드에서 읽으며 커밋 제목이나 변경 파일 목록은 보관하지 않는다.
+
+### 실제로 고친 것
+
+고배율에서 세 칸이 두 칸으로 줄어들고 Windows가 짧게 잘려 기본 폭과 이름 길이를 조정했다. 등록되지 않은 노드로 고양이 이름을 조회할 때 난 예외는 기존 쌍둥이 시험에서 찾았다. EXE 버전 리소스의 fileType 대소문자 오류를 고쳤다. 포장 시험에서 첫 codex.exe만 추적하면 짧게 뜨는 버전 검사를 상주 프록시로 오인했다. 연속 관측한 자식으로 기준을 바꾸고 단기 자식 한 개의 종료와 프록시 유지를 확인했다. [실측](VALIDATION.md)에서는 크기와 메모리 비용이 늘었다.
+
 ## 0.3.0 · 2026-12-31
 
 고양이가 왜 두 마리로 늘었을까? 사용자가 연 대화 옆에 Codex가 승인을 확인하는 동안 쓰는 대화도 있었다.
