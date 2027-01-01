@@ -4,7 +4,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 from types import SimpleNamespace
-import time
+import json
 import unittest
 import uuid
 from unittest.mock import patch
@@ -137,6 +137,32 @@ class ChoiceTest(unittest.TestCase):
         tracker.update([])
         self.assertFalse(tracker.update([idle]))
 
+    def test_report_counters_are_not_card_counts(self):
+        import providers
+        import remote
+        for name,shared,independent,held,excluded,departures in (
+                ("W",FIVE[:2],[FIVE[2],FIVE[4]],6,3,0),
+                ("L",[],[FIVE[3]],2,1,1)):
+            watcher = providers.Watcher(name,WATCH[name].address,2,None,lambda:None,["codex"])
+            self.addCleanup(watcher.stop)
+            p = watcher.providers["codex"]
+            p.first_shared = None
+            p.has_locks = True
+            p.info = f"로드 {len(shared)} · 조회 실패 0"
+            watcher.presence["codex"].departures = departures
+            data = dict(held=held,excluded=excluded,offset=0,
+                        rows=[[s.talk,s.cwd,*s.latest] for s in independent])
+            with patch.object(p,"shared",return_value=shared.copy()), patch.object(
+                    codex_history,"writers",return_value=data), patch.object(
+                    remote.Node,"writer_probe",return_value=json.dumps(data)):
+                rows = p.ask()
+            self.assertEqual({s.talk for s in rows},{s.talk for s in shared+independent})
+            text = watcher.diagnose("codex",rows)
+            for part in (f"확인 {len(shared)+len(independent)}", f"로드 {len(shared)}", "조회 실패 0",
+                         f"보조 {len(independent)}", f"추가 잠금 {held}", f"비대상 {excluded}",
+                         f"색인 전 {held-excluded-len(independent)}",f"누적 이탈 {departures}"):
+                self.assertIn(part,text)
+
     def test_windows_ui_selection(self):
         module = demo.load_app()
         with patch.object(module.Watcher,"start"), patch("rosterwindow.messagebox.askokcancel",return_value=True):
@@ -160,12 +186,36 @@ class ChoiceTest(unittest.TestCase):
                 manager.restore()
                 self.assertEqual(len(app.seats),5)
                 app.manage("등록")
+                manager.ai.set("codex")
+                manager.uid.insert(0,IDS[5])
+                manager.connect()
+                self.assertEqual(len(app.seats),6)
+                self.assertEqual(sum(s.block=="manual" for s in app.seats.values()),1)
+                self.assertIn("실행 확인 5",app.summary["text"])
+                manager.all()
+                manager.forget()
+                self.assertEqual(len(app.seats),5)
+                past = [codex_provider.history("W",str(uuid.uuid4()),"/old") for _ in range(3)]
+                for item in past:
+                    app.trackers["W"].cats[item.key] = item
+                app.history.set(True)
+                app.toggle_history()
+                app.manage("Codex 기록")
+                manager.all()
+                self.assertEqual(len(manager.picked()),3)
+                manager.delete()
+                self.assertEqual(len(app.seats),5)
+                app.undo_choice()
+                self.assertEqual(len(app.seats),8)
+                app.history.set(False)
+                app.toggle_history()
                 app.enroll(FIVE[:2])
                 app.apply_choice(app.roster.change,options=dict(mode="수동"))
                 self.assertEqual(len(app.seats),2)
                 app.toggle_mini()
                 app.toggle_mini()
                 app.preferences().reset()
+                self.assertFalse(app.history.get())
                 self.assertEqual(len(app.seats),5)
             finally:
                 for timer in app.root.tk.splitlist(app.root.tk.call("after","info")):

@@ -70,6 +70,9 @@ class Selection:
     def hide_rows(self, rows, kind="hidden"):
         if not rows:
             return
+        if any(s.machine not in self.watchers for s in rows):
+            messagebox.showinfo("목록", "노드가 변경되었습니다. 목록을 갱신하세요.",parent=self.root)
+            return
         if kind == "history" and not all(s.history for s in rows):
             return
         if any(not s.talk for s in rows):
@@ -114,7 +117,7 @@ class Selection:
     def manage(self, page="등록"):
         window = self.open_once("roster", lambda: Manager(self))
         window.page.set(page)
-        window.refresh()
+        window.select_page()
         return window
 
     def menu(self, event):
@@ -140,7 +143,7 @@ class Manager:
         self.page = tk.StringVar(value="등록")
         line = ui.row(root)
         for p in ("등록","표시 중","Codex 기록","수동 목록","숨김"):
-            ttk.Radiobutton(line,text=p,variable=self.page,value=p,command=self.refresh).pack(side="left",padx=4)
+            ttk.Radiobutton(line,text=p,variable=self.page,value=p,command=self.select_page).pack(side="left",padx=4)
         self.note = ui.label(root, color=ui.FAINT, wrap=app.px(550))
         bar = ui.row(root)
         ui.label(bar,"검색",side="left")
@@ -267,7 +270,8 @@ class Manager:
                 uid = str(uuid.UUID(uid))
             except ValueError:
                 uid = ""
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}",uid) or engine not in self.app.watchers[name].engines:
+        if (name not in self.app.watchers or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}",uid)
+                or engine not in self.app.watchers[name].engines):
             messagebox.showinfo("등록", "노드의 AI 설정과 대화 ID를 확인하세요.",parent=self.root)
             return
         s = sessions.Session(name, "manual:"+uid, "unknown", talk=uid, provider=engine, capabilities=())
@@ -308,6 +312,12 @@ class Manager:
             row.pop("manual",None)
             edits[k] = row if row.get("hidden") or row.get("history") else None
         self.app.apply_choice(r.change, edits)
+
+    def select_page(self):
+        if self.page.get() == "Codex 기록" and not self.app.history.get():
+            self.app.history.set(True)
+            self.app.toggle_history()
+        self.refresh()
 
     def refresh(self):
         if not self.root.winfo_exists():
@@ -361,11 +371,9 @@ class Manager:
                 note = "후보를 선택하거나 ID로 등록하세요. nyang 시작 요청은 노드 선택 후 읽고 후보 한 개와 연결하세요."
                 button("현재 표시 모두 등록",lambda:a.enroll([s for s in a.seats.values() if not s.history and s.talk]))
             elif page == "Codex 기록":
-                if not a.history.get():
-                    a.history.set(True)
-                    a.toggle_history()
-                rows = [s for s in rows if s.history]
-                note = "기록만 정리합니다. 실행 카드·원본·초안은 유지됩니다. 조회 후 갱신하세요."
+                rows = [s for s in rows if s.history and a.history.get()]
+                note = ("기록만 정리합니다. 실행 카드·원본·초안은 유지됩니다. 조회 후 갱신하세요."
+                        if a.history.get() else "기록을 껐습니다. 다시 보려면 Codex 기록을 선택하세요.")
                 button("선택 기록만 숨기기",self.delete)
                 button("다음 기록",lambda:self.page_by(1))
                 button("처음",lambda:self.page_by(0))
