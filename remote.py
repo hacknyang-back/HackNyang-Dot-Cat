@@ -28,14 +28,15 @@ PATH = 'PATH="$HOME/.local/bin:$HOME/.npm-global/bin:/usr/local/bin:$PATH"; '
 # - 60초 동안 아무도 묻지 않으면 끝난다. 소리 없이 끊긴 접속이 노드에 남지 않게 하기 위해서다.
 SERVE = PATH + sessions.TMUX + r'''
 cd
+claude_dir=${CLAUDE_CONFIG_DIR:-"$HOME/.claude"}
 hint() {
-    [ -n "$(ls --time-style=full-iso -ld .claude/sessions 2>/dev/null)" ] || return
-    ls --time-style=full-iso -ld .claude/sessions .claude/sessions/*.json .claude/jobs/*/state.json \
+    [ -n "$(ls --time-style=full-iso -ld "$claude_dir"/sessions 2>/dev/null)" ] || return
+    ls --time-style=full-iso -ld "$claude_dir"/sessions "$claude_dir"/sessions/*.json "$claude_dir"/jobs/*/state.json \
         .local/share/dot-cat/state/*.state 2>/dev/null
     pids
 }
 pids() {   # 살아 있는 세션의 프로세스 번호
-    for file in .claude/sessions/*.json; do
+    for file in "$claude_dir"/sessions/*.json; do
         file=${file##*/}
         [ -d "/proc/${file%.json}" ] && echo "${file%.json}"
     done
@@ -54,7 +55,8 @@ look() {
 }
 last= times=0
 echo ===
-while [ -n "$(timeout 60 head -n 1)" ]; do
+while request=$(timeout 60 head -n 1) && [ -n "$request" ]; do
+    [ "$request" != "!" ] || last=
     now=$(hint)
     times=$((times + 1))
     if [ -z "$now" ] || [ "$now" != "$last" ] || [ "$times" -ge 10 ]; then
@@ -94,7 +96,7 @@ def problem(error):
 class Node:
     def __init__(self, machine, address):
         self.machine, self.address = machine, address
-        self.closed = False
+        self.closed = self.force = False
         self.connection = self.shell = None
         self.door = asyncio.Lock()  # 두 스레드가 함께 접속하지 않게
 
@@ -142,9 +144,18 @@ class Node:
         command = PATH + r'''
 if command -v codex >/dev/null; then
     timeout 5 codex --version </dev/null
+    echo locks
     test ! -S "${CODEX_HOME:-$HOME/.codex}/app-server-control/app-server-control.sock" || echo socket
 fi'''
         return await self._run(conn, command, b"")
+
+    async def writer_probe(self, code, offset, known):
+        # UUID는 명령줄에 남기지 않는다. 기존 SSH 연결의 별도 채널에서만 읽는다.
+        import json
+        conn = await self._connect()
+        prefix = ("import sys, json\nsys.argv = json.loads(" +
+                  repr(json.dumps(["-", "--writers", str(offset), *known])) + ")\n")
+        return await self._run(conn, "exec python3 -I -X utf8 -", prefix.encode()+code)
 
     async def _ask(self):
         await self._connect()
@@ -153,7 +164,8 @@ fi'''
                 self.shell = await self.connection.create_process(shlex.join(["sh", "-c", SERVE]),
                                                                   stderr=asyncssh.DEVNULL, errors="replace")
                 await self.shell.stdout.readuntil("===\n")  # 로그인 인사말이 있으면 여기서 버려진다
-            self.shell.stdin.write("?\n")
+            self.shell.stdin.write("!\n" if self.force else "?\n")
+            self.force = False
             answer = await self.shell.stdout.readuntil("===\n")
             text, _, rest = answer.removesuffix("===\n").rpartition("--- ")
             code, _, notes = rest.partition("\n")

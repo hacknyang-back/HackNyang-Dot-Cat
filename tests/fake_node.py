@@ -84,7 +84,7 @@ async def serve(process):
     if "authorized_keys" in command:           # 열쇠 등록 (register.py)
         registered.add(" ".join(shlex.split(command)[-2:]))
         return process.exit(0)
-    if "while [ -n" not in command:            # 답 읽기나 글 넣기
+    if "while request=" not in command and "while [ -n" not in command:            # 답 읽기나 글 넣기
         if kind == "noanswer":
             await asyncio.sleep(60)
         if kind == "py":

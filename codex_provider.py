@@ -20,7 +20,8 @@ from sessions import Session, ProbeError
 sys.path.append(os.path.join(config.HERE, "libs"))
 
 QUEUE_VERSIONS = {"0.180.0"}
-MAX_LOADED = 100
+MAX_LOADED = 1000
+PAGE = 100
 READ = ("read", "resume")
 QUEUE = READ + ("send", "queue")
 
@@ -49,6 +50,8 @@ class HiddenThread(ValueError):
 
 def session(machine, uid, row, version):
     if row.get("id") != uid or not UUID.fullmatch(uid) or not isinstance(row.get("cwd"), str):
+        raise ValueError
+    if not row.get("source"):
         raise ValueError
     if not user_thread(row):
         raise HiddenThread
@@ -89,15 +92,23 @@ def read_turns(turns):
 
 async def loaded(rpc):
     ids, cursor = set(), None
-    for _ in range(10):
-        page = await rpc.call("thread/loaded/list", limit=MAX_LOADED, cursor=cursor)
+    seen = set()
+    for _ in range(32):
+        page = await rpc.call("thread/loaded/list", limit=PAGE, cursor=cursor)
+        if not isinstance(page["data"], list):
+            raise ValueError
         for uid in page["data"]:
-            if not UUID.fullmatch(uid) or len(ids) >= MAX_LOADED:
+            if not UUID.fullmatch(uid):
                 raise ValueError
             ids.add(uid)
+        if len(ids) > MAX_LOADED:
+            raise ValueError
         cursor = page.get("nextCursor")
-        if not cursor:
+        if cursor is None:
             return ids
+        if not isinstance(cursor, str) or not cursor or cursor in seen:
+            raise ValueError
+        seen.add(cursor)
     raise ValueError
 
 
@@ -125,6 +136,19 @@ class Codex:
         self.show_history = False
         self.history_rows = []
         self.cache = {}
+        self.hidden = set()
+        self.last_rows = {}
+        self.checked = {}
+        self.next_writer = self.offset = 0
+        self.writing = {}
+        self.writer_info = ""
+        self.has_locks = False
+        self.writer_ok = 0
+        self.writer_error = False
+        self.read_errors = 0
+        self.degraded = False
+        self.last_ok = 0
+        self.rotation = 0
         self.changed = set()
         self.stopped = False
         self.receipts = {}  # (UUID, clientUserMessageId) -> (등록 여부, 다음 조회 시각)
@@ -160,6 +184,75 @@ class Codex:
         return ""
 
     def ask(self):
+        self.degraded = False
+        previous = self.last_rows
+        self.read_errors = 0
+        try:
+            active = self.shared()
+        except ProbeError as exc:
+            self.info = exc.detail
+            self.degraded = True
+            if exc.state == "lost":
+                self.writing.clear()
+                self.next_writer = 0
+                raise
+            active = []
+        seen = {s.talk for s in active} | self.hidden
+        if previous.keys() - seen and not self.degraded:
+            self.next_writer = 0
+        self.refresh_writers()
+        shared_failed = self.degraded
+        if self.writer_error:
+            self.degraded = True
+        extra = [s for uid, s in self.writing.items() if uid not in seen]
+        if self.writer_info:
+            self.info += f" · 보조 {len(extra)} · {self.writer_info}"
+        if shared_failed and not extra and (self.last_rows or not self.show_history):
+            raise ProbeError("unknown", self.info)
+        active.extend(extra)
+        if self.show_history:
+            active.extend(self.recent(active))
+        return active
+
+    def refresh_writers(self):
+        now = time.monotonic()
+        if self.node and not self.has_locks:
+            self.writing.clear()
+            self.writer_info = ""
+            self.writer_error = False
+            return
+        if now < self.next_writer:
+            return
+        self.next_writer = now + (8 if self.node else 4)
+        try:
+            if self.node:
+                import remote
+                code = Path(config.HERE, "codex_history.py").read_bytes()
+                data = json.loads(remote.wait(self.node.writer_probe(code, self.offset, self.writing), 3))
+            else:
+                data = codex_history.writers(self.home, self.offset, self.writing)
+            rows = {}
+            for uid, cwd, tid, result in data["rows"]:
+                if (not UUID.fullmatch(uid) or not isinstance(cwd, str) or not cwd
+                        or not isinstance(tid, str) or not isinstance(result, str)):
+                    raise ValueError
+                detail = {"inProgress": "턴 진행 · 대기 미상", "completed": "최근 턴 완료",
+                          "failed": "최근 턴 실패", "interrupted": "최근 턴 중단"}.get(result, "턴 미확인")
+                rows[uid] = Session(self.machine, "codex:"+uid, "running", cwd, talk=uid, provider="codex",
+                                    latest=(tid, result) if tid else (), block="writer", detail=detail, capabilities=())
+            self.offset = int(data["offset"])
+            self.writer_info = (f"쓰기 잠금 {int(data['held'])} · 비대상 {int(data['excluded'])}"
+                                + (" · 순환 조회 중" if self.offset else "")
+                                + (" · 턴 미확인" if data.get("turns_unavailable") else ""))
+            self.writing = rows
+            self.writer_error = False
+            self.writer_ok = time.time()
+        except Exception:
+            self.writer_error = True
+            self.writer_info = "쓰기 잠금·색인 확인 불가"
+            self.writing = {}
+
+    def shared(self):
         now = time.monotonic()
         if not self.rpc or self.rpc.closed:
             if now >= self.next_probe:
@@ -171,6 +264,7 @@ class Codex:
                 match = re.search(r"^codex-cli ([\w.+-]+)", report, re.M)
                 self.version = match[1] if match else ""
                 self.socket = "socket" in report.splitlines()
+                self.has_locks = "locks" in report.splitlines()
                 self.next_probe = now + (15 if self.node or not self.version else 120)
             if not self.node:
                 self.socket = (self.home/"app-server-control/app-server-control.sock").exists()
@@ -181,21 +275,22 @@ class Codex:
                     self.info = "CLI 실행 실패 · codex --version과 npm 설치 확인"
                 else:
                     self.info = "CLI 미감지 · 설치와 PATH 확인"
-                if self.cache and not self.show_history:
-                    raise ProbeError("unknown", self.info)
-                return self.recent([]) if self.show_history else []
+                self.hidden.clear()
+                self.last_rows = {}
+                self.degraded = False
+                return []
         import remote
         try:
             active = remote.wait(self.scan(), sessions.TIMEOUT)
         except ProbeError:
             raise
         except Exception:
-            self.next_probe = 0
+            self.next_probe = time.monotonic()+10
             self.info = f"CLI {self.version} · 서버 미연결 · 공유 서버와 proxy 지원 확인"
-            if self.show_history:
-                return self.recent([])
             raise ProbeError("unknown", self.info)
-        return active + (self.recent(active) if self.show_history else [])
+        if not self.read_errors:
+            self.last_ok = time.time()
+        return active
 
     def offline(self, target=""):
         if self.node:
@@ -235,7 +330,7 @@ class Codex:
 
     async def scan(self):
         import asyncio
-        from codex_rpc import Proxy, Rejected
+        from codex_rpc import Proxy, Rejected, BeforeFirstMessage
         if self.stopped:
             return []
         if not self.rpc or self.rpc.closed:
@@ -248,70 +343,128 @@ class Codex:
                 await self.rpc.close()
                 raise
             self.cache.clear()
-            self.lock = asyncio.Lock()
+            self.checked.clear()
+            if self.lock is None:
+                self.lock = asyncio.Lock()
         rpc = self.rpc
         self.info = f"CLI {self.version} · 서버 {rpc.version or '버전 미상'}"
         try:
             ids = await loaded(rpc)
             dirty = self.changed.copy()
             self.changed.clear()
-            # 여러 대화가 있으면 영구 저장된 메타데이터를 한 번에 받는다.
-            # 저장 전이거나 인덱스에 없는 대화는 개별 조회로 확인한다.
-            indexed = {}
+            ordered = sorted(ids)
+            if ordered:
+                # 느린 앞쪽 대화가 뒤쪽 대화의 차례를 계속 빼앗지 못하게 한다.
+                start = self.rotation % len(ordered)
+                ordered = ordered[start:] + ordered[:start]
+                self.rotation = start + 8
+            indexed, hidden = {}, set()
+            deadline = time.monotonic()+9
             if len(ids) > 1:
+                for index in range(0, len(ids), PAGE):
+                    if time.monotonic() > deadline-7:
+                        break
+                    batch = ordered[index:index+PAGE]
+                    try:
+                        page = await asyncio.wait_for(rpc.call("thread/list", includedThreadIds=batch,
+                                                                limit=len(batch), useStateDbOnly=True), 2)
+                        for row in page["data"]:
+                            if isinstance(row, dict) and row.get("id") in ids:
+                                indexed[row["id"]] = row
+                    except (Rejected, asyncio.TimeoutError, TimeoutError, KeyError, TypeError, ValueError):
+                        self.info += " · 일괄 실패 → 개별 조회"
+                        break
+            gate = asyncio.Semaphore(8)
+            errors = set()
+            direct = set()
+            pending = {u for u, _ in self.receipts}
+
+            async def inspect(uid):
+                s = None
+
+                def remaining():
+                    return min(2.5, deadline-time.monotonic())
+
                 try:
-                    page = await rpc.call("thread/list", includedThreadIds=sorted(ids),
-                                          limit=len(ids), useStateDbOnly=True)
-                    indexed = {r["id"]: r for r in page["data"] if r["id"] in ids
-                               and r.get("status", {}).get("type") in ("active", "idle", "systemError")}
-                except (Rejected, KeyError, TypeError, AttributeError):
-                    pass
-            found = []
-            for uid in sorted(ids):
-                try:
-                    if uid in indexed:
-                        s = session(self.machine, uid, indexed[uid], rpc.version)
-                        stamp = indexed[uid]["updatedAt"]
-                    else:
-                        s, stamp = await read_one(rpc, self.machine, uid)
-                    last = self.cache.get(uid)
-                    if s.state == "idle":
-                        if (uid not in dirty and last and last[0] == stamp and
-                                (not last[1] or last[1][1] != "inProgress")
-                                and uid not in {u for u, _ in self.receipts}):
-                            s = replace(s, latest=last[1])
+                    async with gate:
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError
+                        row = indexed.get(uid)
+                        last = self.last_rows.get(uid)
+                        try:
+                            s = session(self.machine, uid, row, rpc.version)
+                            stamp = row["updatedAt"]
+                            if (uid in dirty or not last or s.state == "unknown" or s.cwd != last.cwd
+                                    or last.state == "unknown" or s.state != last.state
+                                    or time.monotonic() >= self.checked.get(uid, 0)):
+                                raise ValueError
+                        except (KeyError, TypeError, ValueError, AttributeError):
+                            # 색인의 출처·폴더·상태는 늦을 수 있다. 제외하기 전에도 원본을 대조한다.
+                            direct.add(uid)
+                            s, stamp = await asyncio.wait_for(read_one(rpc, self.machine, uid), remaining())
+                            self.checked[uid] = time.monotonic()+18
+                        if s.state == "idle":
+                            cached = self.cache.get(uid)
+                            if (cached and cached[0] == stamp and uid not in dirty and uid not in pending
+                                    and time.monotonic() < cached[2]):
+                                s = replace(s, latest=cached[1])
+                            else:
+                                try:
+                                    turns = await asyncio.wait_for(list_turns(rpc, uid, "notLoaded", 1), remaining())
+                                    if not isinstance(turns, list):
+                                        raise ValueError
+                                    if turns:
+                                        turn = turns[0]
+                                        s = replace(s, latest=(turn["id"], turn["status"]))
+                                except BeforeFirstMessage:
+                                    pass
+                                self.cache[uid] = stamp, s.latest, time.monotonic()+12
+                            if s.latest and s.latest[1] in ("failed", "interrupted"):
+                                s = replace(s, state="failed" if s.latest[1] == "failed" else "stopped")
+                            elif s.latest and s.latest[1] == "inProgress":
+                                self.cache.pop(uid, None)
+                                s = replace(s, state="unknown", detail="상태 동기화 중")
                         else:
-                            try:
-                                turns = await list_turns(rpc, uid, "notLoaded", 1)
-                                if turns:
-                                    turn = turns[0]
-                                    s = replace(s, latest=(turn["id"], turn["status"]))
-                            except Rejected:
-                                pass  # 첫 글 전에는 턴 자체가 없다
-                        if s.latest and s.latest[1] in ("failed", "interrupted"):
-                            s = replace(s, state="failed" if s.latest[1] == "failed" else "stopped")
-                        elif s.latest and s.latest[1] == "inProgress":
-                            s = replace(s, state="unknown", detail="상태 동기화 중")
-                    self.cache[uid] = stamp, s.latest
+                            self.cache.pop(uid, None)
+                        return s
                 except HiddenThread:
+                    hidden.add(uid)
+                except (Rejected, asyncio.TimeoutError, TimeoutError, KeyError, ValueError, TypeError, AttributeError):
+                    errors.add(uid)
                     self.cache.pop(uid, None)
-                    continue
-                except (Rejected, KeyError, ValueError, TypeError, AttributeError):
-                    if uid not in self.cache:
-                        continue
-                    s = replace(history(self.machine, uid, ""), history=False, block="read-only",
-                                detail="상태 확인 불가")
-                found.append(s)
-            self.cache = {k:v for k,v in self.cache.items() if k in ids}
-            await self.check_receipts(rpc, ids)
-            if not found:
-                self.info += " · 공유 대화 없음 · 독립 실행은 감지 불가"
+                    old = self.last_rows.get(uid) or s
+                    if old:
+                        return sessions.unconfirmed(old, "개별 조회 실패")
+                return None
+
+            rows = await asyncio.gather(*(inspect(uid) for uid in ordered), return_exceptions=True)
+            for result in rows:
+                if isinstance(result, BaseException):
+                    raise result
+            found = sorted((s for s in rows if s), key=lambda s: s.key)
+            self.last_rows = {s.talk:s for s in found}
+            self.hidden = hidden
+            self.read_errors = len(errors)
+            for memory in self.cache, self.checked:
+                for uid in memory.keys() - self.last_rows.keys():
+                    del memory[uid]
+            # 영수증 조회가 느려도 이미 확인한 다른 고양이의 소식은 보낸다.
+            try:
+                await asyncio.wait_for(self.check_receipts(rpc, ids), 2)
+            except asyncio.TimeoutError:
+                self.info += " · 예약 재확인 중"
+            self.info += (f" · 로드 {len(ids)} · 개별 {len(direct)} · 보조·비대상 {len(hidden)}"
+                          f" · 조회 실패 {len(errors)}")
+            if not ids:
+                self.info += " · 공유 대화 없음"
             return found
         except (ConnectionError, asyncio.TimeoutError, asyncio.CancelledError):
             await rpc.close()
             raise
 
     def read(self, s):
+        if s.block == "writer":
+            raise answers.Unreadable("쓰기 잠금으로만 확인했어요. 답은 원래 창에서 확인하세요.")
         if self.rpc and not self.rpc.closed:
             import remote
             try:
@@ -447,6 +600,7 @@ class Codex:
             rpc = self.rpc
             key = s.talk, mid
             if (self.stopped or key not in self.receipts or s.machine != self.machine or s.history
+                    or s.state in ("lost", "unknown") or s.block
                     or s.provider != "codex" or s.key != "codex:"+s.talk or rpc.version not in QUEUE_VERSIONS
                     or s.talk not in await loaded(rpc)):
                 return False
