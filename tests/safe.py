@@ -14,6 +14,10 @@ atexit.register(shutil.rmtree, HOME, ignore_errors=True)
 os.environ.update(USERPROFILE=HOME, HOME=HOME, APPDATA=os.path.join(HOME, "AppData", "Roaming"),
                   LOCALAPPDATA=os.path.join(HOME, "AppData", "Local"))
 os.environ.pop("SSH_AUTH_SOCK", None)
+for name in list(os.environ):
+    if name.upper().startswith(("OPENAI", "ANTHROPIC", "CLAUDE_", "CODEX_")):
+        del os.environ[name]
+os.environ.update(CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1", DISABLE_AUTOUPDATER="1")
 os.environ.update(CODEX_HOME=os.path.join(HOME, ".codex"), CLAUDE_CONFIG_DIR=os.path.join(HOME, ".claude"))
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.dirname(HERE), HERE]

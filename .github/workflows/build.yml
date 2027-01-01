@@ -32,6 +32,7 @@ jobs:
           python -m pip install --require-hashes --only-binary :all: -r requirements-build.txt
       - name: 시험
         run: python -X utf8 -m unittest discover tests -v
+      - run: python -X utf8 tests/launcher_check.py
       - name: exe 묶기와 자기 점검
         run: python -X utf8 build.py
       - name: 묶은 exe로 이 PC의 콘솔에 글 넣기
@@ -51,6 +52,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: python3 tests/launcher_check.py
       - run: python3 tests/node_check.py
       - name: 실제 Codex 0.180.0과 SSH 읽기 전용 감지 (루프백 모의 응답)
         run: timeout 180 python3 tests/linux_codex.py

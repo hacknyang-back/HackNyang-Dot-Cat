@@ -5,7 +5,7 @@ from tkinter import messagebox, ttk
 import time
 import uuid
 
-import config
+import launches
 import roster
 import sessions
 import ui
@@ -151,7 +151,15 @@ class Manager:
         for w in self.node, self.ai, self.uid:
             w.pack(side="left", padx=2)
         ui.button(self.direct,"ID로 등록",self.connect,"right",8)
+        self.signal = ui.row(root)
+        self.requests = {}
+        self.launch = ttk.Combobox(self.signal,state="readonly",width=42)
+        self.launch.pack(side="left",fill="x",expand=True)
+        ui.button(self.signal,"시작 요청 읽기",self.read_requests,"right",8)
+        ui.button(self.signal,"선택 연결",self.link,"right",8)
         self.bottom = ui.row(root)
+        self.node.bind("<<ComboboxSelected>>",lambda _:self.show_requests({}))
+        self.show_requests(launches.pending())
         ui.button(self.bottom,"되돌리기",app.undo_choice)
         ui.button(self.bottom,"설정",app.preferences)
         ui.button(self.bottom,"닫기",root.destroy,"right")
@@ -181,6 +189,55 @@ class Manager:
     def delete(self, event=None):
         if self.page.get() in ("표시 중","Codex 기록"):
             self.app.hide_rows(self.picked(), "history" if self.page.get()=="Codex 기록" else "hidden")
+
+    def read_requests(self):
+        name = self.node.get()
+        watcher = self.app.watchers.get(name)
+        if not watcher or watcher.address and not watcher.node:
+            self.show_requests({})
+            return
+        def finish(result):
+            if (self.root.winfo_exists() and name == self.node.get()
+                    and self.app.watchers.get(name) is watcher):
+                self.show_requests(result)
+        def read():
+            try:
+                requests = launches.pending(watcher.node)
+            except Exception:
+                requests = None
+            self.app.calls.put(lambda:finish(requests))
+        self.show_requests({})
+        if self.app.background(read):
+            self.launch.set("조회 중…")
+
+    def show_requests(self, requests):
+        self.requests = sorted((requests or {}).items(), key=lambda pair:pair[1][-1],reverse=True)
+        self.launch.config(values=[f"{time.strftime('%H:%M:%S',time.localtime(at))} · {ai} · {name or '시작 요청'} · "
+                                   f"{uid[:8] or '후보 선택'} · {key[:6]}"
+                                   for key,(ai,name,uid,at) in self.requests])
+        if self.requests:
+            self.launch.current(0)
+        else:
+            self.launch.set("시작 요청 없음 · 노드 선택 후 읽기" if requests is not None else "조회 실패 · SSH 확인")
+
+    def link(self):
+        index = self.launch.current()
+        if index < 0:
+            return
+        key,(engine,label,uid,at) = self.requests[index]
+        name = self.node.get()
+        selected = self.picked()
+        if uid and not selected and name in self.app.watchers and engine in self.app.watchers[name].engines:
+            selected = [sessions.Session(name,"manual:"+uid,"unknown",talk=uid,provider=engine,capabilities=())]
+        if (len(selected)!=1 or selected[0].machine!=name or selected[0].provider!=engine
+                or uid and selected[0].talk!=uid or time.time()-at>86400):
+            messagebox.showinfo("연결", "같은 노드와 AI의 대화 한 개를 확인해 선택하세요.",parent=self.root)
+            return
+        if messagebox.askyesno("선택한 대화 연결",f"{label or engine} → {name} · {selected[0].talk}\n"
+                               "이 대화를 수동 목록에 등록할까요?",parent=self.root):
+            if self.app.enroll(selected,label):
+                self.page.set("수동 목록")
+                self.refresh()
 
     def connect(self):
         uid, name, engine = self.uid.get().strip(), self.node.get(), self.ai.get()
@@ -222,6 +279,7 @@ class Manager:
         for w in self.bar.winfo_children():
             w.destroy()
         self.direct.pack_forget()
+        self.signal.pack_forget()
         self.tree.delete(*self.tree.get_children())
         self.items.clear()
         query = self.search.get().strip().casefold()
@@ -261,7 +319,8 @@ class Manager:
                 if self.node.get() not in a.watchers:
                     self.node.current(0)
                 self.direct.pack(fill="x",before=self.bottom,pady=4)
-                note = "현재 후보를 선택하거나 아래에 ID를 붙여 넣으세요. 새 CLI를 실행하지 않습니다."
+                self.signal.pack(fill="x",before=self.bottom,pady=4)
+                note = "후보를 선택하거나 ID로 등록하세요. nyang 시작 요청은 노드 선택 후 읽고 후보 한 개와 연결하세요."
                 button("현재 표시 모두 등록",lambda:a.enroll([s for s in a.seats.values() if not s.history and s.talk]))
             elif page == "Codex 기록":
                 if not a.history.get():
