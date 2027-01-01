@@ -61,7 +61,7 @@ class Journal:
     def reload(self):
         self.projects = {(r["node"], r["cwd"]): r for r in self.db.execute("SELECT * FROM projects")}
         self.watched = {(r["node"], r["engine"], r["talk"], r["cwd"]): (r["id"], r["last"])
-                        for r in self.db.execute("SELECT * FROM tasks WHERE watching=1")}
+                        for r in self.db.execute("SELECT node,engine,talk,cwd,id,last FROM tasks WHERE watching=1")}
 
     def expire(self):
         now = stamp()
@@ -87,7 +87,8 @@ class Journal:
                        char(10)||t.memo||char(10)||t.issues||char(10)||t.evidence||char(10)||t.git||
                        char(10)||t.talk),lower(?))>0""")
             values.append(text)
-        return self.db.execute(SELECT+("WHERE "+" AND ".join(where) if where else "")+
+        summary = SELECT.replace("t.*", "t.id,t.updated,t.stage,t.machine,t.engine,t.cwd,t.title")
+        return self.db.execute(summary+("WHERE "+" AND ".join(where) if where else "")+
                                " ORDER BY t.updated DESC,t.id DESC LIMIT 101 OFFSET ?", (*values, offset)).fetchall()
 
     def event(self, task, source, label):

@@ -29,7 +29,7 @@ class Continuity:
         return node_key(self.watchers[s.machine].address), s.provider, s.talk, s.cwd
 
     def project(self, s):
-        if self.book:
+        if self.book and s.machine in self.watchers:
             node, _, _, cwd = self.identity(s)
             return self.book.projects.get((node, cwd))
 

@@ -11,7 +11,7 @@ import realwindow
 from providers import resume_command
 import sender
 import sessions
-from ui import ALERT, CODE_FONT, FAINT, FONT, INK, PAPER
+from ui import CARD, SOFT, ACCENT, ALERT, CODE_FONT, FAINT, FONT, INK, PAPER
 
 RETRIES = 5  # 새 답이 아직 기록에 안 적혔으면 1초마다 이만큼 다시 읽는다
 
@@ -38,6 +38,13 @@ class CatWindow:
         self.path.insert(0, s.cwd)
         self.path.config(state="readonly")
         self.path.pack(side="left", expand=True, fill="x")
+        self.origin = s
+        records = self.row()
+        self.task_button = self.button(records, "작업 기록", self.edit)
+        self.task_button.config(bg=ACCENT, fg=PAPER)
+        self.button(records, "초안 보관", lambda: self.edit(True))
+        self.button(records, "지시 복사", lambda: self.copy(self.text.get("1.0","end-1c")))
+        self.button(records, "보관함", app.archive, "right")
         self.asking = self.label()                       # 무엇을 묻는지. 기다릴 때만 보인다
         bar = self.row()
         self.when = tk.Label(bar, bg=PAPER, fg=FAINT, font=(FONT, 8), anchor="w", justify="left")
@@ -93,6 +100,7 @@ class CatWindow:
         px, main = self.app.px, self.app.root
         width, height = px(470), px(600)
         left, top, right, bottom = self.app.work_area()
+        width, height = min(width, right-left-20), min(height, bottom-top-px(44))
         x = main.winfo_x() - (width + px(12)) * (len(self.app.windows) + 1)
         x = max(left, min(x, right - width)) + (px(24) * len(self.app.windows) if x < left else 0)
         y = max(top, min(main.winfo_y(), bottom - height - px(40)))
@@ -113,6 +121,11 @@ class CatWindow:
 
     # ---- 상태 (0.6초마다 불린다) ----
 
+    def edit(self, with_draft=False):
+        finish_hangul(self.text)
+        s = self.session() or self.origin
+        self.app.edit_task(s, draft=self.text.get("1.0","end-1c") if with_draft else None)
+
     def session(self):
         return self.app.trackers[self.id[0]].cats.get(self.id[1])
 
@@ -126,6 +139,9 @@ class CatWindow:
                 self.path.insert(0, s.cwd)
                 self.path.config(state="readonly")
         state = " · ".join(filter(None, [sessions.LABEL[s.state], s.detail])) if s else "현재 목록에 없어요 · 실행 여부 확인 불가"
+        if s and self.app.book:
+            match = self.app.book.watched.get(self.app.identity(s))
+            self.task_button.config(text=f"작업 기록 #{match[0]}" if match else "작업 기록")
         self.title.config(text=(f"{s.machine} · {s.engine} · {self.app.called(s)} — {state}\n{s.talk}" if s else state))
         why, busy = sender.why_not(s), self.app.is_sending(self.id)
         receipt = self.app.receipts.get(self.id, ("",))[0]
@@ -374,7 +390,7 @@ class AnswerView:
 
     def __init__(self, frame, copy, unit):
         self.copy, self.blanks, self.buttons = copy, {}, []
-        self.text = tk.Text(frame, width=10, height=5, font=(FONT, 10), wrap="none", bg="white", fg=INK, padx=8, pady=6)
+        self.text = tk.Text(frame, width=10, height=5, font=(FONT, 10), wrap="none", bg=CARD, fg=INK, padx=8, pady=6)
         down = tk.Scrollbar(frame, command=self.text.yview)
         side = tk.Scrollbar(frame, orient="horizontal", command=self.text.xview)
         self.text.config(yscrollcommand=down.set, xscrollcommand=side.set)
@@ -385,7 +401,7 @@ class AnswerView:
         # 줄바꿈은 보통 글에만 준다. 거꾸로 하면 Tk가 표에 끼운 빈 그림마다 줄을 끊는다.
         self.text.tag_config("prose", wrap="word")
         self.text.tag_config("fixed", font=self.font)
-        self.text.tag_config("code", background="#f1efe9")
+        self.text.tag_config("code", background=SOFT)
         self.text.tag_config("head", font=(FONT, 11, "bold"))
         self.text.bind("<Key>", self.read_only)
         self.text.bind("<<Paste>>", lambda _: "break")

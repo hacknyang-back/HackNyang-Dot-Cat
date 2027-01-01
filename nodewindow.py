@@ -53,6 +53,14 @@ class NodeWindow:
             self.flow(known)
         ui.line(self.body, self.app)
         ui.label(self.body, "지금 보는 컴퓨터", bold=True)
+        import shutil
+        import ctypes
+        status = (ctypes.c_ulong * 16)()
+        status[0] = ctypes.sizeof(status)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            free = shutil.disk_usage(config.DATA).free/2**30
+            ui.label(self.body, f"이 PC   메모리 {status[1]}% 사용   ·   저장 공간 {free:.1f} GB 남음",
+                     8, ui.WARM if free < 5 or status[1] >= 90 else FAINT)
         for name, watcher in self.app.watchers.items():
             bar = ui.row(self.body, pady=0)
             self.buttons.append(ui.button(bar, "고치기", lambda n=name: self.show_one(n), "right", 8))

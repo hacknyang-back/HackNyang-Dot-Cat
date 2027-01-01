@@ -33,10 +33,14 @@ from looks import Looks
 from nodewindow import NodeWindow
 from providers import Watcher
 from toast import Toaster
-from ui import FAINT, FONT, INK, PAPER
+import ui
+from preferences import Preferences
+from ui import ACCENT, CARD, SOFT, FAINT, FONT, INK, PAPER
 
 TICK = 600                       # 밀리초. 그림 두 장을 번갈아 보이는 간격
 BUBBLE = {"waiting": "#ffd166", "done": "#b7e4c7", "stopped": "#f4b6b0"}  # 말풍선을 띄우는 상태와 색
+if ui.DARK:
+    BUBBLE.update(waiting="#744819", done="#185751", stopped="#823e4f")
 BUBBLE.update(approval=BUBBLE["waiting"], failed=BUBBLE["stopped"])
 GOOD, BAD = BUBBLE["done"], BUBBLE["stopped"]
 EVERY = 2                        # 초. 상태를 읽는 간격
@@ -50,7 +54,17 @@ class App(Continuity):
         self.root.configure(bg=PAPER)
         self.unit = self.root.winfo_fpixels("1i") / 96   # 화면 배율 (150%면 1.5)
         self.dot = max(2, round(2.6 * self.unit))        # 고양이 점 하나의 크기
-        self.cell_w = self.px(112)
+        ui.style(self.root, self.px)
+        place = place or {}
+        self.theme = tk.StringVar(value=place.get("theme", "시스템"))
+        self.scale = tk.StringVar(value=place.get("scale", "보통"))
+        self.motion = tk.StringVar(value=place.get("motion", "보통"))
+        self.columns = tk.StringVar(value=place.get("columns", "자동"))
+        self.alerts = tk.BooleanVar(value=place.get("alerts", True))
+        self.mini, self.full_width = False, None
+        self.cell_w = self.px(139)
+        self.dirty = True
+        self.anim_tick = 0
         self.images, self.frame, self.layout, self.names = {}, 0, None, {}
         self.seats = {}        # 그림의 꼬리표 -> 거기 앉은 고양이
         self.windows = {}      # (컴퓨터, key) -> 열린 CatWindow
@@ -73,15 +87,19 @@ class App(Continuity):
         self.place, self.moved = place, None             # 파일에 적힌 창 자리, 바로 앞 순간의 창 자리
         self.tall, self.expected = place.get("height"), None  # 사용자가 정한 높이, 우리가 정한 높이
         self.top = tk.BooleanVar(value=place.get("always_on_top", settings.get("always_on_top", True)))
-        bar = tk.Frame(self.root, bg=PAPER)
-        bar.pack(fill="x")
+        self.bar = bar = tk.Frame(self.root, bg=PAPER)
+        bar.pack(fill="x", padx=5, pady=5)
+        self.mini_bar = tk.Frame(self.root)
+        ui.button(self.mini_bar, "펼치기", self.toggle_mini, size=8)
+        ui.button(self.mini_bar, "기록", self.archive, "right", 8)
         self.summary = tk.Label(bar, bg=PAPER, fg=FAINT, font=(FONT, 9), anchor="w", text="고양이를 부르는 중…")
-        tk.Checkbutton(bar, text="항상 위", variable=self.top, command=self.apply_top, bg=PAPER, fg=INK,
-                       activebackground=PAPER, font=(FONT, 9)).pack(side="right")
-        tk.Button(bar, text="노드", font=(FONT, 8), command=self.open_nodes).pack(side="right")
-        tk.Button(bar, text=" ? ", font=(FONT, 8), command=self.open_help).pack(side="right")
+        for text, action in [("?", self.open_help), ("설정", self.preferences), ("노드", self.open_nodes),
+                             ("보관함", self.archive), ("미니", self.toggle_mini)]:
+            btn = ui.button(bar, text, action, "right", 8)
+            if text == "보관함":
+                btn.config(bg=ACCENT, fg=PAPER)
         self.summary.pack(side="left", padx=6)      # 단추 뒤에 놓아야 창이 좁을 때 단추가 아니라 이 글이 잘린다
-        filters = tk.Frame(self.root, bg=PAPER)
+        self.filters = filters = tk.Frame(self.root, bg=PAPER)
         filters.pack(fill="x", padx=6, pady=(0, 3))
         self.scope, self.engine = tk.StringVar(value="모든 노드"), tk.StringVar(value="모든 AI")
         self.history = tk.BooleanVar(value=False)
@@ -97,7 +115,7 @@ class App(Continuity):
         self.shelf.pack(fill="both", expand=True)
         self.scroll = tk.Scrollbar(self.shelf)
         self.canvas = tk.Canvas(self.shelf, bg=PAPER, highlightthickness=0, yscrollcommand=self.scroll.set,
-                                width=self.cell_w * 3 + self.scroll.winfo_reqwidth(), height=self.px(140))
+                                width=self.cell_w * 3 + self.scroll.winfo_reqwidth() + self.px(20), height=self.px(140))
         self.scroll.config(command=self.canvas.yview)
         self.canvas.pack(side="left", fill="both", expand=True)
         self.cats_h = self.px(140)                  # 고양이를 다 보이는 데 필요한 높이
@@ -105,6 +123,7 @@ class App(Continuity):
         self.canvas.bind("<Button-1>", self.clicked)   # 고양이마다 tag_bind를 하면 다시 그릴 때마다 옛것이 남아 샌다
         self.canvas.bind("<Configure>", lambda _: self.redraw())
 
+        self.resize_cats()
         self.apply_top()
         self.root.iconphoto(True, self.image("idle", 0, "#f0a04b", ""))
         self.root.update()
@@ -115,7 +134,11 @@ class App(Continuity):
             # 주 모니터의 오른쪽 아래. 그 안에 놓아야 fit이 옆 모니터를 고르지 않는다
             self.root.geometry(f"+{self.root.winfo_screenwidth() - self.root.winfo_width() - self.px(24)}"
                                f"+{self.root.winfo_screenheight() - self.root.winfo_height()}")
+        self.root.minsize(self.px(362), self.px(140))
+        self.root.update_idletasks()
         self.fit()
+        if place.get("mini"):
+            self.toggle_mini()
         self.handle = wintypes.HWND(int(self.root.wm_frame(), 16))
         self.bell = doorbell.Doorbell(lambda: self.calls.put(self.come_forward), self.toast_clicked)
         self.toaster = Toaster(int(self.root.wm_frame(), 16), self.bell.window)
@@ -198,6 +221,57 @@ class App(Continuity):
 
     # ---- 창 자리 ----
 
+    def preferences(self):
+        return self.open_once("preferences", lambda: Preferences(self))
+
+    def archive(self):
+        if self.book:
+            from archive import Archive
+            return self.open_once("archive", lambda: Archive(self))
+        self.storage_warning()
+
+    def edit_task(self, s=None, task=None, draft=None, new=False):
+        if not self.book:
+            self.storage_warning()
+            return
+        if s:
+            if not s.talk or not s.cwd:
+                messagebox.showwarning("작업 기록", "대화 ID와 폴더를 확인할 수 없어요.", parent=self.root)
+                return
+            if not new:
+                task = self.book.watched.get(self.identity(s), (None,))[0]
+        from archive import Editor
+        return self.open_once(("edit",task or self.identity(s)), lambda: Editor(self,s,task,draft))
+
+    def toggle_mini(self):
+        self.mini = not self.mini
+        left, top, right, bottom = self.work_area()
+        if self.mini:
+            self.full_width = self.root.winfo_width()
+            self.bar.pack_forget()
+            self.filters.pack_forget()
+            self.mini_bar.pack(fill="x", before=self.shelf)
+            width = self.px(137)
+            self.root.minsize(width, self.px(100))
+        else:
+            self.mini_bar.pack_forget()
+            self.bar.pack(fill="x", before=self.shelf, padx=5, pady=5)
+            self.filters.pack(fill="x", before=self.shelf, padx=6, pady=(0,3))
+            width = self.full_width
+            self.root.minsize(self.px(362), self.px(140))
+        x = left if self.root.winfo_x() < (left+right)//2 else right-width-self.px(12)
+        self.root.geometry(f"{width}x{self.root.winfo_height()}+{x}+{self.root.winfo_y()}")
+        self.root.update_idletasks()
+        self.resize_cats()
+        self.fit()
+
+    def resize_cats(self, event=None):
+        scale = {"작게":2, "크게":4}.get(self.scale.get(), 3)
+        self.dot = max(1, round((1.55 if self.mini else scale)*self.unit))
+        self.cell_w = self.px(115 if self.mini else 139 + 8*(scale-3))
+        self.images.clear()
+        self.redraw()
+
     def apply_top(self):
         self.root.attributes("-topmost", self.top.get())
 
@@ -226,7 +300,7 @@ class App(Continuity):
             self.scroll.pack(side="right", fill="y", before=self.canvas)
         else:
             self.scroll.pack_forget()
-        self.expected, width = others + shown, self.root.winfo_width()
+        self.expected, width = others + shown, min(self.px(137) if self.mini else self.root.winfo_width(), right-left-self.px(14))
         x = max(left, min(self.root.winfo_x(), right - width))
         y = max(top, min(self.root.winfo_y(), bottom - title - self.expected - self.px(10)))
         self.root.geometry(f"{width}x{self.expected}+{x}+{y}")
@@ -241,8 +315,9 @@ class App(Continuity):
         if self.root.state() != "normal":
             return
         height = self.root.winfo_height()
-        now = dict(x=self.root.winfo_x(), y=self.root.winfo_y(), width=self.root.winfo_width(),
-                   height=self.tall, always_on_top=self.top.get())
+        now = dict(x=self.root.winfo_x(), y=self.root.winfo_y(), width=self.full_width if self.mini else self.root.winfo_width(),
+                   height=self.tall, always_on_top=self.top.get(), mini=self.mini, theme=self.theme.get(),
+                   motion=self.motion.get(), scale=self.scale.get(), columns=self.columns.get(), alerts=self.alerts.get())
         if now == self.moved and height != self.expected:  # 사용자가 높이를 바꿨다
             self.tall = now["height"] = height
             self.fit()
@@ -259,6 +334,9 @@ class App(Continuity):
             self.canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
 
     def quit(self):
+        self.moved = None
+        self.remember()
+        self.remember()
         for window in list(self.windows.values()):
             window.close()
         for watcher in self.watchers.values():
@@ -355,21 +433,34 @@ class App(Continuity):
             if now > mark[3]:
                 del self.marks[id]
                 changed = True
-        if changed or self.layout is None:
+        if changed or self.layout is None or self.dirty and self.root.state() == "normal":
             self.redraw()
-        self.frame ^= 1
-        for item, state, fur, wear in self.layout:
-            self.canvas.itemconfig(item, image=self.image(state, self.frame, fur, wear))
+        self.anim_tick += 1
+        if (self.root.state() == "normal" and self.motion.get() != "멈춤"
+                and (self.motion.get() != "절약" or self.anim_tick % 3 == 0)):
+            self.frame ^= 1
+            top = self.canvas.canvasy(0)
+            bottom = top+self.canvas.winfo_height()
+            for item, state, fur, wear in self.layout or ():
+                if state in ("busy","waiting","approval","idle","done"):
+                    y = self.canvas.coords(item)[1]
+                    if y < bottom and y+sprites.SIZE*self.dot > top:
+                        self.canvas.itemconfig(item, image=self.image(state, self.frame, fur, wear))
         for window in list(self.windows.values()):
-            window.refresh()
+            if window.root.winfo_viewable():
+                window.refresh()
+        for key, window in list(self.others.items()):
+            if isinstance(key, tuple) and not window.root.winfo_exists():
+                del self.others[key]
         self.remember()
 
     def notify(self, news):
         """알림은 하나만 뜬다. 누르면 그 고양이의 창이, 여러 마리의 소식이면 냥이 창이 나온다."""
-        if not news:
+        if not news or not self.alerts.get():
             return
         self.names = sessions.folder_names(self.cats())
-        self.canvas.yview_moveto(0)  # 소식이 있는 고양이는 맨 앞에 있다
+        if self.root.state() == "normal":
+            self.canvas.yview_moveto(0)  # 소식이 있는 고양이는 맨 앞에 있다
         said = [(f"{s.machine} · {s.engine} · {self.called(s)}", sessions.LABEL[s.state] + (f" {s.detail}" if s.detail else ""))
                 for s in news]
         if len(news) == 1:
@@ -528,6 +619,9 @@ class App(Continuity):
     def called(self, s):
         """고양이를 부르는 이름. 지어 준 이름이 있으면 그것, 없으면 폴더 이름. 같은 폴더의 고양이들은 뒤의 번호로 가른다."""
         folder, mine = self.names.get((s.machine, s.key), ""), self.looks.of(s)["name"]
+        project = self.project(s)
+        if project:
+            mine = mine or project["title"]
         twin = re.search(r" #\d+$", folder)
         return mine + (twin[0] if twin else "") if mine else folder
 
@@ -539,16 +633,28 @@ class App(Continuity):
 
     def redraw(self):
         """고양이 목록이 바뀌었을 때만 부른다. 평소에는 그림만 바꾼다."""
+        if self.root.state() in ("iconic", "withdrawn"):
+            self.dirty = True
+            return
+        self.dirty = False
         cats, c = sessions.in_order(self.visible()), self.canvas
         self.names = sessions.folder_names(self.cats())
         c.delete("all")
         self.layout, self.seats = [], {}
         columns = max(1, c.winfo_width() // self.cell_w)
+        if self.columns.get() in ("1","2","3","4","5","6"):
+            columns = min(columns, int(self.columns.get()))
         y = 0
         # 긴급 상태가 있는 노드부터, 각 노드 안에서는 기다리는 고양이부터.
-        groups = {}
+        groups, pins = {}, []
         for s in cats:
-            groups.setdefault(s.machine, []).append(s)
+            project = self.project(s)
+            if project and project["pin"]:
+                pins.append((project["pin"], s.machine, s.cwd, s.key, s))
+            else:
+                groups.setdefault(s.machine, []).append(s)
+        if pins:
+            groups = {None: [p[-1] for p in sorted(pins)], **groups}
         cats = [s for group in groups.values() for s in group]
         rows = []
         offset = 0
@@ -559,10 +665,11 @@ class App(Continuity):
         for row in rows:
             start = row.start
             if start and cats[start-1].machine != cats[start].machine:
-                c.create_line(self.px(6), y, c.winfo_width()-self.px(6), y, fill="#ddd3c4")
+                c.create_line(self.px(6), y, c.winfo_width()-self.px(6), y, fill=SOFT)
                 y += self.px(4)
             for i in row:
-                self.draw_cat(cats[i], f"cat{i}", (i - start) * self.cell_w + self.cell_w // 2)
+                self.draw_cat(cats[i], f"cat{i}", (i - start) * self.cell_w + self.cell_w // 2
+                              + max(0, (c.winfo_width()-columns*self.cell_w)//2))
             up = min(c.bbox(f"cat{i}")[1] for i in row)
             down = max(c.bbox(f"cat{i}")[3] for i in row)
             for i in row:
@@ -575,7 +682,7 @@ class App(Continuity):
             self.cats_h = max(y, self.px(140))
             self.root.after_idle(self.settle)
         count = {state: sum(s.state == state for s in cats) for state in sessions.ORDER}
-        self.summary.config(text=f"답 기다림 {count['waiting']+count['approval']} · 다 함 {count['done']} · 일함 {count['busy']}")
+        self.summary.config(text=f"대기 {count['waiting']+count['approval']}   작업 {count['busy']}   응답 {count['done']}")
 
     def draw_cat(self, s, tag, x):
         """고양이 하나를 그림의 위쪽이 0이 되게 그린다. 말은 그 위로, 이름은 그 아래로 자란다."""
@@ -585,12 +692,17 @@ class App(Continuity):
             return self.canvas.create_text(x, y, text=text, fill=color, font=(FONT, size), anchor=anchor,
                                            justify="center", width=self.cell_w - self.px(8), tags=(tag, *tags))
         paint, big = BUBBLE.get(s.state), sessions.LABEL[s.state]
+        if s.history:
+            big = "기록 전용"
+        def short(text, n):
+            text = " ".join(text.split())
+            return text if len(text)<=n else text[:n-4]+"…"+text[-3:]
         small = s.detail if s.state in (*BUBBLE, "idle", "unknown") else ""  # 끊긴 까닭은 누르면 보인다
         if id in self.marks and s.state not in (*sessions.WAIT, "lost", "failed"):
             paint, big, small, _ = self.marks[id]
         y, color = -self.px(9), INK if paint else FAINT
-        if small:
-            y = self.canvas.bbox(write(y, small, color, 7, "s", ("say",)))[1]
+        if small and not self.mini and not s.history:
+            y = self.canvas.bbox(write(y, short(small, 11), color, 7, "s", ("say",)))[1]
         write(y, big, color, 9, "s", ("say",))
         if paint:
             self.bubble(paint, tag)
@@ -606,9 +718,19 @@ class App(Continuity):
         if id in self.receipts:
             can = {"sending":"넣는 중", "queued":"등록 · 시작 미확인", "uncertain":"등록 미확인"}[self.receipts[id][0]]
         folder = self.names[id] if look["name"] else ""   # 이름을 지어 줘도 어느 폴더인지는 보인다
-        for text, color, size in (f"{s.machine} · {s.engine}", "#226968" if s.provider == "codex" else "#96532b", 8), (self.called(s), INK, 9), (folder, FAINT, 7), (can, FAINT, 7):
+        project = self.project(s)
+        name = ("★ " if project and project["pin"] else "") + self.called(s)
+        for text, color, size in ((f"{short(s.machine, 8)} · {s.engine}", ACCENT if s.provider == "codex" else ui.WARM, 8),
+                                  (short(name, 8 if self.mini else 10), INK, 9),
+                                  (short(folder,12) if not self.mini else "", FAINT, 7),
+                                  (short(can,12) if not self.mini else "", FAINT, 7)):
             if text:
                 y = self.canvas.bbox(write(y, text, color, size))[3]
+        bounds = self.canvas.bbox(tag)
+        half = self.cell_w//2-self.px(4)
+        card = self.canvas.create_rectangle(x-half,bounds[1]-self.px(6),x+half,y+self.px(6),
+                                            fill=CARD, outline=SOFT, tags=tag)
+        self.canvas.tag_lower(card)
         self.seats[tag] = s
 
     def bubble(self, color, tag):

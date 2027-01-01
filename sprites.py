@@ -14,16 +14,16 @@ HEAD = """
 ............
 ...oo.......
 ...ofo......
-...ofpo.....
+...olpo.....
 ...ofppooooo
-...offffffff
-..offfffffff
-..offfffffff
-..offfffffff
-..offfffffff
-..offfffffff
+...offfffsfs
+..olfffffsfs
+..olfffffffl
 ..offfffffll
-...offffffll
+..osffffflll
+..offfffllll
+..osffffllll
+...osfffllll
 ....oooooooo
 """.split()
 
@@ -39,17 +39,19 @@ BODY = """
 """.split()
 
 # 덧그리기: (줄, 칸, 글자들). 글자들 안의 빈칸은 "그대로 둔다"는 뜻이다.
-EYES_OPEN = [(8, 6, "ee"), (9, 6, "ew"), (10, 6, "ee"), (8, 16, "ee"), (9, 16, "ew"), (10, 16, "ee")]
-EYES_SHUT = [(10, 5, "eeee"), (10, 15, "eeee")]
+EYES_OPEN = [(8, 6, "ee"), (9, 5, "ewe"), (10, 6, "ee"), (8, 16, "ee"), (9, 15, "ewe"), (10, 16, "ee")]
+EYES_SHUT = [(9,5,"e  e"), (10,6,"ee"), (9,15,"e  e"), (10,16,"ee")]
 EYES_HAPPY = [(8, 6, "ee"), (9, 5, "e  e"), (8, 16, "ee"), (9, 15, "e  e")]
-EYES_DOWN = [(9, 6, "ee"), (10, 6, "ee"), (9, 16, "ee"), (10, 16, "ee")]
-NOSE = [(11, 11, "pp"), (12, 10, "e  e")]
+EYES_DOWN = [(8, 6, "ee"), (9, 6, "we"), (10, 6, "ee"), (8, 16, "ee"), (9, 16, "we"), (10, 16, "ee")]
+NOSE = [(10, 11, "ee"), (11, 11, "pp"), (12, 9, "ee  ee"), (10,1,"oo"), (10,21,"oo"), (12,1,"oo"), (12,21,"oo")]
 CHEEKS = [(11, 4, "pp"), (11, 18, "pp")]
-TAIL_UP = [(15, 21, "oo"), (16, 20, "offo"), (17, 20, "offo"), (18, 20, "ffo"), (19, 20, "fo"), (20, 20, "o")]
-TAIL_DOWN = [(18, 21, "oo"), (19, 20, "offo"), (20, 20, "ffo"), (21, 20, "oo")]
-LAPTOP = [(17, 6, "oooooooooooo"), (18, 6, "oggggggggggo"), (19, 6, "oggggwwggggo"), (20, 6, "oggggggggggo"), (21, 5, "oooooooooooooo")]
-PAW_LEFT = [(15, 7, "oo"), (16, 6, "ollo"), (17, 6, "ollo")]
-PAW_RIGHT = [(15, 15, "oo"), (16, 14, "ollo"), (17, 14, "ollo")]
+TAIL_UP = [(14,21,"oo"), (15,20,"ollo"), (16,20,"osso"), (17,20,"offo"), (18,19,"ofsso"), (19,18,"offfo"), (20,18,"osso"), (21,18,"ooo")]
+TAIL_DOWN = [(17,21,"oo"),(18,20,"ollo"), (19,19,"osflo"), (20,18,"offso"), (21,18,"oooo")]
+LAPTOP = [(16,4,"oooooooooooooooo"), (17,4,"oWWWWWWWWWWWWWWo"), (18,4,"oggggggggggggggo"),
+          (19,4,"oggggggwwggggggo"), (20,4,"oggggggggggggggo"), (21,3,"oooooooooooooooooo"),
+          (22,3,"ovvvvvvvvvvvvvyvvo"), (23,4,"oooooooooooooooo")]
+PAW_LEFT = [(14,5,"ooo"), (15,4,"ollwo"), (16,4,"ollwo"), (17,5,"ooo"), (16,16,"ooo"), (17,15,"olllo"), (18,16,"ooo")]
+PAW_RIGHT = [(y, SIZE-x-len(dots), dots[::-1]) for y,x,dots in PAW_LEFT]
 WAVE_HIGH = [(8, 0, "oo"), (9, 0, "llo"), (10, 0, "llo"), (11, 0, "ofo"), (12, 0, "offo"), (13, 1, "offo"), (14, 2, "offf"), (15, 3, "off")]
 WAVE_LOW = [(12, 0, "oo"), (13, 0, "llo"), (14, 0, "llfo"), (15, 0, "offff"), (16, 1, "offff"), (17, 2, "oo")]
 SPARK_A = [(3, 0, "y"), (2, 22, "y"), (12, 23, "y")]
@@ -64,6 +66,12 @@ FACE = NOSE + CHEEKS
 # 옷. 몸 위에, 그러나 앞발이나 노트북보다는 아래에 그린다. 대문자는 옷에만 쓰는 색이다 (WEAR_COLORS).
 WEARS = {
     "": ("없음", []),
+    "cap": ("베레모", [(0,10,"oo"), (1,8,"ooooooo"), (2,6,"oTTTTTTTTo"), (3,5,"oTTWWTTTTTTo"),
+                     (4,6,"oTTTTTTTTo"), (5,7,"oooooooo")]),
+    "headset": ("헤드셋", [(2,7,"oooooooooo"), (3,6,"oBBBBBBBBBBo"), (4,5,"oo        oo"),
+                        (6,1,"ooo"), (7,0,"oBBo"), (8,0,"oVVo"), (9,1,"ooo"),
+                        (6,20,"ooo"), (7,20,"oBBo"), (8,20,"oVVo"), (9,20,"ooo"),
+                        (10,20,"o"),(11,19,"o"),(12,16,"ooo")]),
     "scarf": ("목도리", [(13, 4, "oRRRRRRRRRRRRRRo"), (14, 4, "oRQRRQRRQRRQRRQo"), (15, 4, "ooooooooooRRRooo"),
                       (16, 13, "oRQRo"), (17, 13, "oRRRo"), (18, 13, "oQRQo"), (19, 13, "ooooo")]),
     "bow": ("리본", [(13, 7, "ooo    ooo"), (14, 7, "oBBBooBBBo"), (15, 7, "oBBoVVoBBo"), (16, 7, "oBBBooBBBo"),
@@ -74,10 +82,10 @@ WEARS = {
     "overalls": ("멜빵바지", [(14, 7, "DD      DD"), (15, 7, "DD      DD"), (16, 7, "YDDDDDDDDY"), (17, 6, "DDDDDDDDDDDD"),
                           (18, 5, "DDDDEEEEEEDDDD"), (19, 5, "DDDDEEEEEEDDDD"), (20, 5, "DDoDDDDDDDDoDD")]),
 }
-WEAR_COLORS = {"R": "#d9534f", "Q": "#f7d9c4", "B": "#4f86c6", "V": "#2f5d95", "F": "#f7a8c4", "Y": "#f5b301",
+WEAR_COLORS = {"T":"#31b8a2", "R": "#d9534f", "Q": "#f7d9c4", "B": "#4f86c6", "V": "#2f5d95", "F": "#f7a8c4", "Y": "#f5b301",
                "W": "#fbfbf6", "S": "#4f7cac", "D": "#4a6fa5", "E": "#6f93c4"}
 FRAMES = {  # 상태마다 두 장
-    "busy": [EYES_DOWN + FACE + LAPTOP + PAW_LEFT, EYES_DOWN + FACE + LAPTOP + PAW_RIGHT],
+    "busy": [EYES_DOWN + FACE + TAIL_DOWN + LAPTOP + PAW_LEFT, EYES_DOWN + FACE + TAIL_DOWN + LAPTOP + PAW_RIGHT],
     "waiting": [EYES_OPEN + FACE + TAIL_UP + WAVE_HIGH, EYES_OPEN + FACE + TAIL_DOWN + WAVE_LOW],
     "done": [EYES_HAPPY + FACE + TAIL_UP + SPARK_A, EYES_HAPPY + FACE + TAIL_DOWN + SPARK_B],
     "idle": [EYES_SHUT + FACE + TAIL_DOWN + SLEEP_A, EYES_SHUT + FACE + TAIL_DOWN + SLEEP_B],
@@ -92,7 +100,7 @@ FURS = [  # (털, 밝은 털, 이름). 순서를 바꾸면 고르지 않은 고�
     ("#c58fa0", "#f7dfe5", "분홍"), ("#7fa88b", "#dcecdf", "풀빛"),
 ]
 GREY = ("#c9c9c9", "#e6e6e6")
-COLORS = {"o": "#3b3038", "p": "#f2a0a8", "e": "#2a2228", "w": "#ffffff", "g": "#7c8aa0",
+COLORS = {"o": "#3b3038", "p": "#f2a0a8", "e": "#2a2228", "w": "#ffffff", "g": "#7585b1", "v": "#acbdd9",
           "y": "#f5b301", "z": "#6c7a99", "r": "#d9534f"}
 
 
@@ -106,10 +114,18 @@ def draw(state, frame, wear=""):
     """점 글자의 24x24 목록."""
     rows = [list(half + half[::-1]) for half in HEAD + BODY]
     rows += [["."] * SIZE for _ in range(SIZE - len(rows))]
-    for y, x, dots in WEARS[wear][1] + FRAMES[state][frame]:
+    feet = [(19,6,"oo        oo"), (20,5,"ollo      ollo"), (21,5,"ollo      ollo"), (22,6,"oo        oo")]
+    for y, x, dots in feet + WEARS[wear][1] + FRAMES[state][frame]:
         for i, dot in enumerate(dots):
             if dot != " ":
                 rows[y][x + i] = dot
+    if state == "idle":
+        # 잠들면 몸을 웅크리고 앞발에 얼굴을 얹는다.
+        rows[:18] = [["."]*SIZE for _ in range(2)] + rows[:16]
+        rows[16][6:18] = list("ollloffolllo")
+        rows[17][6:18] = list("oooooffooooo")
+    if state == "done" and frame:
+        rows = rows[1:] + [["."]*SIZE]
     return rows
 
 
@@ -119,6 +135,7 @@ def png(state, frame, fur, scale, wear=""):
     if state in ("unknown", "lost"):   # 옷까지 잿빛이어야 한눈에 다르다
         fur, clothes = GREY, {dot: "#dcdcdc" if dot in "QWEV" else "#aeaeae" for dot in WEAR_COLORS}
     colors = {**COLORS, **clothes, "f": fur[0], "l": fur[1]}
+    colors["s"] = "#"+"".join(f"{int(int(fur[0][i:i+2],16)*.76):02x}" for i in (1,3,5))
     rgba = {dot: bytes.fromhex(c[1:]) + b"\xff" for dot, c in colors.items()}
     rgba["."] = b"\0\0\0\0"
     raw = b""
