@@ -99,7 +99,8 @@ class App(Selection, Continuity):
         ui.button(self.mini_bar, "펼치기", self.toggle_mini, size=8)
         ui.button(self.mini_bar, "기록", self.archive, "right", 8)
         ui.button(self.mini_bar, "목록", lambda:self.manage("표시 중"), size=8)
-        ui.button(bar, "+ 등록", self.manage, size=8).config(bg=ACCENT, fg=PAPER)
+        self.register_btn = ui.button(bar, "+ 등록", self.manage, size=8)
+        self.register_btn.config(bg=ACCENT, fg=PAPER)
         self.manager_btn = ui.button(bar, "목록", lambda:self.manage("숨김"), size=8)
         self.undo_btn = ui.button(bar, "되돌리기", self.undo_choice, size=8)
         self.statusbar = tk.Frame(self.root, bg=PAPER)
@@ -152,7 +153,7 @@ class App(Selection, Continuity):
             # 주 모니터의 오른쪽 아래. 그 안에 놓아야 fit이 옆 모니터를 고르지 않는다
             self.root.geometry(f"+{self.root.winfo_screenwidth() - self.root.winfo_width() - self.px(24)}"
                                f"+{self.root.winfo_screenheight() - self.root.winfo_height()}")
-        self.root.minsize(self.px(432), self.px(140))
+        self.root.minsize(self.px(480), self.px(140))
         self.root.update_idletasks()
         self.fit()
         if place.get("mini"):
@@ -164,6 +165,7 @@ class App(Selection, Continuity):
         self.add_machine(local.get("name", "내 PC"), None, local.get("every"), local.get("providers"))
         for vm in settings.get("vms", []):
             self.add_machine(vm["name"], vm["ssh"], vm.get("every"), vm.get("providers"))
+        self.poll_launches()
         self.tick()
 
     def nodes(self):
@@ -279,7 +281,7 @@ class App(Selection, Continuity):
             self.statusbar.pack(fill="x",before=self.shelf,padx=9,pady=(0,4))
             self.filters.pack(fill="x", before=self.shelf, padx=6, pady=(0,3))
             width = self.full_width
-            self.root.minsize(self.px(432), self.px(140))
+            self.root.minsize(self.px(480), self.px(140))
         x = left if self.root.winfo_x() < (left+right)//2 else right-width-self.px(12)
         self.root.geometry(f"{width}x{self.root.winfo_height()}+{x}+{self.root.winfo_y()}")
         self.root.update_idletasks()
@@ -455,10 +457,18 @@ class App(Selection, Continuity):
                 del self.marks[id]
                 changed = True
         self.dirty |= changed or self.layout is None or time.time() >= self.roster.next_change
+        manager = self.others.get("roster")
+        if (changed and manager and manager.root.winfo_exists() and manager.page.get()=="Codex 기록"
+                and not manager.tree.selection()):
+            manager.root.after_idle(manager.refresh)
         if self.dirty and self.root.state() == "normal":
-            self.redraw()
+            if (self.roster.options["mode"] == "수동" and not self.seats and self.layout is not None
+                    and not self.roster.entries and self.heard and self.canvas.find_withtag("empty")):
+                self.dirty = False
+            else:
+                self.redraw()
         self.anim_tick += 1
-        if (self.root.state() == "normal" and self.motion.get() != "멈춤"
+        if (self.layout and self.root.state() == "normal" and self.motion.get() != "멈춤"
                 and (self.motion.get() != "절약" or self.anim_tick % 3 == 0)):
             self.frame ^= 1
             top = self.canvas.canvasy(0)
@@ -708,7 +718,7 @@ class App(Selection, Continuity):
             y += down - up + self.px(12)
         if not cats and self.heard:
             c.create_text(c.winfo_width() // 2, self.px(66), width=c.winfo_width() - self.px(40), justify="center",
-                          fill=INK, font=(FONT, 9), text="아직 고양이가 없어요.\n\n필터와 [노드] 설정을 확인하세요.\n공유 서버 밖의 Codex는 [Codex 기록]에서 찾아보세요.")
+                          fill=INK, tags="empty", font=(FONT, 9), text="아직 고양이가 없어요.\n\n필터와 [노드] 설정을 확인하세요.\n공유 서버 밖의 Codex는 [Codex 기록]에서 찾아보세요.")
         if max(y, self.px(140)) != self.cats_h:
             self.cats_h = max(y, self.px(140))
             self.root.after_idle(self.settle)

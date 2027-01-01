@@ -3,6 +3,7 @@ import re
 import tkinter as tk
 from tkinter import messagebox, ttk
 import time
+from pathlib import Path
 import uuid
 
 import launches
@@ -12,6 +13,26 @@ import ui
 
 
 class Selection:
+    def poll_launches(self):
+        # 별도 상주 프로세스 없이 전용 폴더의 변경만 확인한다. 원격 조회는 등록 창에서 요청할 때만.
+        try:
+            mark = (Path.home()/launches.FOLDER).stat().st_mtime_ns
+        except OSError:
+            mark = 0
+        if mark != getattr(self,"launch_mark",0) or time.monotonic() >= getattr(self,"next_requests",0):
+            self.launch_mark = mark
+            self.next_requests = time.monotonic()+60
+            requests = launches.pending() if mark else {}
+            label = f"+ 등록 ({len(requests)})" if requests else "+ 등록"
+            if self.register_btn.cget("text") != label:
+                self.register_btn.config(text=label)
+            window = self.others.get("roster")
+            if window and window.root.winfo_exists():
+                watcher = self.watchers.get(window.node.get())
+                if watcher and not watcher.address and window.launch.current()<0:
+                    window.show_requests(requests)
+        self.root.after(4000, self.poll_launches)
+
     def selected_key(self, s):
         return self.roster.key(self.watchers, s)
 
@@ -264,6 +285,21 @@ class Manager:
                 return
         self.app.apply_choice(r.restore,keys)
 
+    def protect(self):
+        r = self.app.roster
+        edits = {}
+        for s in self.picked():
+            if not s.talk:
+                continue
+            key = self.app.selected_key(s)
+            row = r.entries.get(key,{}).copy()
+            if row.pop("keep",False):
+                edits[key] = row or None
+            else:
+                edits[key] = row | dict(keep=True)
+        if edits:
+            self.app.apply_choice(r.change,edits)
+
     def forget(self):
         r = self.app.roster
         edits = {}
@@ -274,6 +310,8 @@ class Manager:
         self.app.apply_choice(r.change, edits)
 
     def refresh(self):
+        if not self.root.winfo_exists():
+            return
         a, page = self.app, self.page.get()
         r = a.roster
         for w in self.bar.winfo_children():
@@ -334,10 +372,12 @@ class Manager:
             else:
                 note = "Delete로 목록에서 제거합니다. AI는 계속 실행됩니다. Enter로 상세 화면을 엽니다."
                 button("목록에서 제거",self.delete)
+                button("★ 자동 숨김 보호 전환",self.protect)
                 button("이번만 숨기기",lambda:a.hide_rows(self.picked(),"temporary"))
             button("선택 등록",lambda:a.enroll(self.picked()))
             for s in rows:
-                insert(s,(s.machine,s.engine,a.called(s),roster.description(s)[0],s.talk))
+                star = "★ " if r.entries.get(a.selected_key(s),{}).get("keep") else ""
+                insert(s,(s.machine,s.engine,star+a.called(s),roster.description(s)[0],s.talk))
         self.note.config(text=r.options["mode"]+" 모드 · "+note)
         self.count()
         ui.keep_inside(a,self.root)

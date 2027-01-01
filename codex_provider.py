@@ -139,6 +139,7 @@ class Codex:
         self.socket = False
         self.home = Path(os.environ.get("CODEX_HOME") or Path.home()/".codex")
         self.next_probe = self.next_history = 0
+        self.empty_batch = None, 0
         self.excluded = frozenset()
         self.history_page = 0
         self.history_offsets = [0]
@@ -387,6 +388,7 @@ class Codex:
                 raise
             self.cache.clear()
             self.checked.clear()
+            self.empty_batch = None, 0
             if self.lock is None:
                 self.lock = asyncio.Lock()
         rpc = self.rpc
@@ -403,7 +405,9 @@ class Codex:
                 self.rotation = start + 8
             indexed, hidden = {}, set()
             deadline = time.monotonic()+9
-            if len(ids) > 1:
+            # 첫 입력 전에는 일괄 색인이 계속 비어도 개별 조회는 유효하다.
+            empty, retry = self.empty_batch
+            if len(ids) > 1 and (ids != empty or dirty or time.monotonic() >= retry):
                 for index in range(0, len(ids), PAGE):
                     if time.monotonic() > deadline-7:
                         break
@@ -417,6 +421,7 @@ class Codex:
                     except (Rejected, asyncio.TimeoutError, TimeoutError, KeyError, TypeError, ValueError):
                         self.info += " · 일괄 실패 → 개별 조회"
                         break
+                self.empty_batch = (None, 0) if indexed else (ids, time.monotonic()+12)
             gate = asyncio.Semaphore(8)
             errors = set()
             direct = set()
