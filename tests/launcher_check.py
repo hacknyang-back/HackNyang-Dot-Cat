@@ -6,6 +6,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import uuid
 
 import safe
 import launches
@@ -56,7 +57,33 @@ def check():
     folder.write_text("unwritable fixture")
     assert spawn(["-c","import sys;sys.exit(33)"]).wait(20)==33
     folder.unlink()
-    if os.name!="nt":
+    uid = str(uuid.uuid4())
+    # Fake Python will reject Claude options. Verify only the launcher hint, never launch a real CLI.
+    assert spawn(["--resume",uid],stderr=-3).wait(15)!=0
+    assert [x[2] for x in launches.pending().values()] == [uid]
+    if os.name=="nt":
+        startup = subprocess.STARTUPINFO()
+        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startup.wShowWindow = 0
+        script = """import ctypes as c, os, signal, time
+from pathlib import Path
+pids = (c.c_ulong*4)()
+kernel = c.windll.kernel32
+assert kernel.GetConsoleProcessList(pids,4)==2
+assert set(pids[:2])=={os.getpid(),os.getppid()}
+with open('CONIN$') as terminal:
+    assert terminal.isatty()
+def stopped(*args):
+    Path('interrupted').touch()
+    raise SystemExit(130)
+signal.signal(signal.SIGINT,stopped)
+assert kernel.GenerateConsoleCtrlEvent(0,0)
+time.sleep(5)
+"""
+        child = spawn(["-c",script],startupinfo=startup,creationflags=subprocess.CREATE_NEW_CONSOLE)
+        child.wait(20)
+        assert (WORK/"interrupted").exists()
+    else:
         import pty
         import select
         a,b = pty.openpty()

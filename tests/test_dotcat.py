@@ -337,6 +337,10 @@ class AppTest(unittest.TestCase):
         self.until(lambda: any(c.state == "done" for c in app.cats()))
         s = app.cats()[0]
         app.open(s)
+        # 첫 답의 비동기 읽기가 끝나고 읽음 표시가 반영된 다음 새 미확인 완료를 넣는다.
+        # 노드 창을 여는 동안 첫 답의 콜백이 새 시험 상태를 지우는 경쟁을 없앤다.
+        self.until(lambda: not app.windows[s.machine, s.key].reading)
+        self.assertNotIn(s.key, app.trackers["hook"].done)
         app.windows[s.machine, s.key].text.insert("1.0", "쓰던 글")
         app.trackers["hook"].done.add(s.key)
         app.trackers["hook"].cats[s.key] = s              # 아직 안 본 "다 했어요"

@@ -13,6 +13,8 @@ import safe
 import fake_node
 import measure
 import footprint
+import doorbell
+import roster
 import remote
 import realwindow
 
@@ -72,13 +74,26 @@ def run(path, rev):
             time.sleep(.02)
         startup = round((time.perf_counter()-start)*1000)
         hwnd = c.c_void_p(hwnd)
-        for n in (1,5,10,20,60):
+        if os.environ.get("DOTCAT_VIEWS"):
+            modes = ("visible","minimized","hidden")
+        else:
+            modes = ("visible",)
+        for n,mode in ((n,m) for n in (1,5,10,20,60) for m in modes):
+            started = time.perf_counter()
+            if mode == "minimized":
+                user.ShowWindow(hwnd,7)
+                assert user.IsIconic(hwnd)
+            elif mode == "hidden":
+                user.ShowWindow(hwnd,9)
+                user.ShowWindow(hwnd,0)
+                assert not user.IsWindowVisible(hwnd)
             before = len(asks)
             count = n
             until = time.monotonic()+15
             while not any(x==n for x,_ in asks[before:]):
                 assert time.monotonic()<until, "no sessions"
                 time.sleep(.05)
+            first_reply = time.perf_counter()-started
             time.sleep(1.3)
             before = len(asks)
             begin = footprint.tree(child.pid)
@@ -99,8 +114,20 @@ def run(path, rev):
             b, after, private, work = measure.sample(child)
             r,w,h = counters(child)
             end = footprint.tree(child.pid)
+            if mode=="hidden":
+                assert not user.IsWindowVisible(hwnd)
+                bell = doorbell.user32.FindWindowExW(doorbell.ONLY_MESSAGES,None,doorbell.name(),None)
+                owner = c.c_ulong()
+                doorbell.user32.GetWindowThreadProcessId(bell,c.byref(owner))
+                assert owner.value == child.pid
+                assert doorbell.user32.PostMessageW(bell,doorbell.TRAY,0,doorbell.WM_LBUTTONUP)
+                until = time.monotonic()+5
+                while not user.IsWindowVisible(hwnd):
+                    assert time.monotonic()<until
+                    time.sleep(.1)
             assert measure.window(child.pid) == hwnd.value
-            print(json.dumps(dict(version=rev, sessions=n, startup_ms=startup, duration=round(b-a,3),
+            print(json.dumps(dict(version=rev, sessions=n, startup_ms=startup, mode=mode,
+                                  reply=round(first_reply,3), duration=round(b-a,3),
                                   cpu=round(100*(after-cpu)/(b-a)/os.cpu_count(),4), private=round(private,2),
                                   ws=round(work,2), max_ws=round(peak,2), child_max=max(children),
                                   ping_ms=round(statistics.median(waits),3), max_ms=round(max(waits),3),
@@ -133,5 +160,9 @@ if __name__ == "__main__":
         vms=[dict(name="VM",ssh=fake_node.address("crowd"),providers=["claude"])],always_on_top=False)))
     for version in sys.argv[1:] or ("base","fix","new","fix","base","new"):
         (folder/"window.json").write_text(json.dumps(dict(x=40,y=40,width=1120,height=950,always_on_top=False)))
-        root = Path() if version=="new" else Path("build",version)
+        if version == "empty":
+            roster.Roster().change(options=dict(mode="수동"))
+        elif version == "new" and (folder/"roster.json").exists():
+            roster.Roster().change(options=dict(mode="혼합"))
+        root = Path() if version in ("new","empty") else Path("build",version)
         run((root/"dist/dot-cat/dot-cat.exe").resolve(),version)
