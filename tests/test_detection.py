@@ -124,6 +124,34 @@ class Discovery(unittest.IsolatedAsyncioTestCase):
 
 
 class Recovery(unittest.TestCase):
+    def test_remote_socket_after_disconnect_and_failed_retries(self):
+        class Node:
+            probes = 0
+
+            async def codex_probe(self):
+                self.probes += 1
+                return "codex-cli 0.180.0\nlocks\n"
+
+        node = Node()
+        client = cx.Codex("lab", node, lambda: None)
+        client.rpc = Fake()
+        client.socket = True
+        client.next_probe = time.monotonic()+15
+        with patch.object(client, "scan", return_value=[cat()]):
+            self.assertTrue(client.shared())
+            self.assertEqual(node.probes, 0)
+            client.rpc.closed = True
+            self.assertFalse(client.shared())
+            self.assertEqual(node.probes, 1)
+        client.socket = True
+        client.next_probe = time.monotonic()+4
+        deadline = client.next_probe
+        with patch.object(client, "scan", side_effect=ConnectionError):
+            for _ in range(3):
+                with self.assertRaises(sessions.ProbeError):
+                    client.shared()
+                self.assertEqual(client.next_probe, deadline)
+
     def test_loss_history_recovery_and_exit(self):
         p = sessions.Presence()
         p.merge([cat(),cat(B)])

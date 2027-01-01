@@ -290,9 +290,13 @@ class Codex:
         except ProbeError:
             raise
         except Exception:
-            self.next_probe = time.monotonic()+10
+            # 짧은 간격으로 계속 실패해도 소켓 재확인 시각이 뒤로 밀리면 안 된다.
+            self.next_probe = min(self.next_probe, time.monotonic()+10)
             self.info = f"CLI {self.version} · 서버 미연결 · 공유 서버와 proxy 지원 확인"
             raise ProbeError("unknown", self.info)
+        if self.node:
+            # 살아 있는 동안은 묻지 않는다. 정상 연결이 끊긴 첫 회에만 소켓부터 대조한다.
+            self.next_probe = 0
         if not self.read_errors:
             self.last_ok = time.time()
         return active

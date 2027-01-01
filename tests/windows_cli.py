@@ -18,6 +18,15 @@ from mixed import HOME, fixture
 
 class Slow(fixture.Fixture):
     finish_turns = threading.Event()
+    closed = 0
+
+    def do_POST(self):
+        try:
+            super().do_POST()
+        except ConnectionError:
+            # CLI가 네 번째 요청 외에 별도 요청을 내고 먼저 닫을 수 있다.
+            # HTTP 개수와 별도로 대상 세 턴이 모두 진행 중인지 verify()에서 검사한다.
+            Slow.closed += 1
 
     def end_headers(self):
         super().end_headers()
@@ -76,10 +85,21 @@ sandbox = "unelevated"
         try:
             fixture.until(lambda: len(fixture.requests) >= 4 and cli(), 25)
             (uid,), = cli()
+
+            def in_progress():
+                db = sqlite3.connect((settings.parent/"thread_history_1.sqlite").as_uri()+"?mode=ro", uri=True)
+                try:
+                    return db.execute("""SELECT status FROM thread_turns WHERE thread_id=?
+                                         ORDER BY rollout_ordinal DESC LIMIT 1""", (uid,)).fetchone() == ("inProgress",)
+                finally:
+                    db.close()
+
+            fixture.until(in_progress)
+
             def verify():
                 assert child.poll() is None, child.returncode
-                print("local requests", len(fixture.requests), flush=True)
-                assert len(fixture.requests) >= 4
+                print("local requests", len(fixture.requests), "closed", Slow.closed, flush=True)
+                assert len(fixture.requests) - Slow.closed >= 4 and in_progress()
                 assert set(remote.wait(owner.call("thread/loaded/list"), 7)["data"]) == set(ids)
                 assert uid not in ids
                 for shared in ids:
