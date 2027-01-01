@@ -11,6 +11,7 @@ import realwindow
 from providers import resume_command
 import sender
 import sessions
+import roster
 from ui import CARD, SOFT, ACCENT, ALERT, CODE_FONT, FAINT, FONT, INK, PAPER
 
 RETRIES = 5  # 새 답이 아직 기록에 안 적혔으면 1초마다 이만큼 다시 읽는다
@@ -41,6 +42,11 @@ class CatWindow:
         self.path.config(state="readonly")
         self.path.pack(side="left", expand=True, fill="x")
         self.origin = s
+        choices = self.row()
+        self.button(choices, "수동 등록", lambda:app.enroll([s]))
+        self.button(choices, "이번만 숨기기", lambda:app.hide_rows([s],"temporary"))
+        self.button(choices, "목록에서 제거", lambda:app.hide_rows([s]), "right")
+        self.root.bind("<Control-Delete>", lambda _:app.hide_rows([s]))
         records = self.row()
         self.task_button = self.button(records, "작업 기록", self.edit)
         self.task_button.config(bg=ACCENT, fg=PAPER)
@@ -141,7 +147,7 @@ class CatWindow:
                 self.path.delete(0, "end")
                 self.path.insert(0, s.cwd)
                 self.path.config(state="readonly")
-        state = " · ".join(filter(None, [sessions.LABEL[s.state], s.detail])) if s else "현재 목록에 없어요 · 실행 여부 확인 불가"
+        state = roster.evidence(s) if s else "현재 목록에 없어요 · 실행 여부 확인 불가"
         if s and self.app.book:
             match = self.app.book.watched.get(self.app.identity(s))
             self.task_button.config(text=f"작업 기록 #{match[0]}" if match else "작업 기록")

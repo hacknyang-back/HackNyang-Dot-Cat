@@ -252,7 +252,7 @@ def main():
     os.environ["CODEX_HOME"] = str(home)
     group = [{"hooks": [{"type": "command", "command": "echo dotcat-isolated-test"}]}]
     (home/"hooks.json").write_text(json.dumps({"hooks": {k:group for k in
-                                  ("SessionStart", "PermissionRequest", "UserPromptSubmit", "Stop", "Interrupt")}}))
+                                  ("SessionStart", "PermissionRequest", "UserPromptSubmit", "Stop", "Interrupt", "SessionEnd")}}))
     server = http.server.ThreadingHTTPServer((fake_node.LOOPBACK, 0), Fixture)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     (home/"config.toml").write_text(f'''model_provider = "dotcat_test"

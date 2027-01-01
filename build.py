@@ -107,12 +107,12 @@ if __name__ == "__main__":
     sys.stdout.reconfigure(errors="replace")   # 한글 Windows의 콘솔에는 없는 글자가 있다
     bundle()
     licenses()
-    for document in ("README.md", "STATUS.md", "VALIDATION.md", "ROADMAP.md", "DEV_LOG.md", "CHANGELOG.md"):
+    for document in ("nyang","nyang.ps1","README.md", "STATUS.md", "VALIDATION.md", "ROADMAP.md", "DEV_LOG.md", "CHANGELOG.md"):
         shutil.copyfile(os.path.join(HERE, document), os.path.join(FOLDER, document))
     pictures = os.path.join(FOLDER, "docs")
     os.makedirs(pictures, exist_ok=True)
-    for image in ("dress.png", "nodes.png", "desktop-light.png", "desktop-dark.png", "record.png",
-                  "archive.png", "compact.png", "queue.png", "benchmark-v04.jsonl", "measurements-041.json"):
+    for image in ("dress.png", "nodes.png", "register.png", "desktop-light.png", "desktop-dark.png", "record.png",
+                  "archive.png", "compact.png", "queue.png", "benchmark-v04.jsonl", "measurements-041.json", "measurements-042.json"):
         shutil.copyfile(os.path.join(HERE, "docs", image), os.path.join(pictures, image))
     with open(os.path.join(FOLDER, "README.txt"), "w", encoding="utf-8-sig", newline="\r\n") as f:
         f.write(READ_ME)

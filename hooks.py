@@ -27,12 +27,12 @@ HOOK = r'''#!/bin/sh
 umask 077
 dir="$HOME/.local/share/dot-cat/state"
 input=$(cat)
+printf '%s' "$input" | grep -q '"agent_id"' && exit 0
 # 글 안에 같은 글자가 있어도 JSON에서는 \" 로 적히므로 걸리지 않는다.
 id=$(printf '%s' "$input" | grep -o '"session_id" *: *"[0-9A-Za-z-]*"' | head -n 1 | cut -d '"' -f 4)
 [ -n "$id" ] || exit 0
 state=$1
 if [ "$state" = tool ]; then   # 도구를 쓴다 = 일하는 중. 뒤 명령이 끝나 Claude가 스스로 다시 일할 때 안다
-    printf '%s' "$input" | grep -q '"agent_id"' && exit 0     # 하위 에이전트의 일은 세지 않는다
     case "$(cat "$dir/$id.state" 2>/dev/null)" in busy*) exit 0 ;; esac
     state=busy
 fi
@@ -44,7 +44,7 @@ if [ "$state" = done ] && printf '%s' "$input" | grep -q '"background_tasks" *: 
     state=done-bg   # 답은 끝났고 뒤에서 도는 것이 있다
 fi
 mkdir -p "$dir"
-printf '%s %s %s\n' "$state" "$(date +%s)" "$id" >"$dir/$id.tmp" && mv "$dir/$id.tmp" "$dir/$id.state"
+printf '%s %s %s\n' "$state" "$(date +%s)" "$id" >"$dir/$id.$$.tmp" && mv "$dir/$id.$$.tmp" "$dir/$id.state"
 exit 0
 '''
 

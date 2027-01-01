@@ -72,6 +72,8 @@ class Session:
     history: bool = False
     latest: tuple = ()  # Codex 마지막 턴 ID와 결과
 
+    updated: float = 0  # 기록 최종 갱신 시각. 모르면 자동으로 숨기지 않는다.
+
     @property
     def engine(self):
         return self.provider.capitalize()
@@ -361,7 +363,11 @@ class Tracker:
 
     def _with_hook(self, s, old):
         """훅은 턴이 끝난 때를 정확히 안다. 허락 기다림은 여전히 공식 상태가 정한다."""
-        new = bool(s.turn) and s.turn != self.turns.get(s.key)
+        previous = self.turns.get(s.key)
+        if previous and s.turn and previous[1].isdecimal() and s.turn[1].isdecimal():
+            if int(previous[1]) > int(s.turn[1]) and old and old.talk == s.talk:
+                s = replace(s, turn=previous)
+        new = bool(s.turn) and s.turn != previous
         self.turns[s.key] = s.turn
         turn = s.turn[0] if s.turn else ""
         if old and old.talk != s.talk:  # /clear나 /resume로 다른 대화가 됐다. 그 대화의 옛 기록은 소식이 아니다

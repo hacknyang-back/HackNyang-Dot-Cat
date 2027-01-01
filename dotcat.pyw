@@ -20,6 +20,8 @@ from ctypes import wintypes
 from tkinter import messagebox, ttk
 
 import config
+import roster
+from rosterwindow import Selection
 from continuity import Continuity
 import doorbell
 import realwindow
@@ -47,7 +49,7 @@ EVERY = 2                        # 초. 상태를 읽는 간격
 SEND_WAIT = 12                   # 초. 보낸 뒤 일하기 시작하는 것을 이만큼 기다려 본다
 
 
-class App(Continuity):
+class App(Selection, Continuity):
     def __init__(self, settings, place=None):
         self.root = tk.Tk()
         self.root.title(f"dot-cat {config.VERSION}")
@@ -79,6 +81,9 @@ class App(Continuity):
 
         local = settings.get("local", {})
         self.start_journal()
+        self.roster = roster.Roster()
+        if self.roster.error:
+            messagebox.showwarning("목록", "목록 저장 파일을 읽지 못해 자동 감지만 표시합니다. roster.json을 확인하세요.", parent=self.root)
         self.receipts = {}     # UI에서 아직 시작을 확인하지 못한 Codex 요청
         self.results = queue.Queue(maxsize=256)   # 일꾼 스레드 -> 화면: 읽은 상태
         self.calls = queue.Queue()     # 일꾼 스레드 -> 화면: 대신 불러 줄 함수
@@ -93,13 +98,21 @@ class App(Continuity):
         self.mini_bar = tk.Frame(self.root)
         ui.button(self.mini_bar, "펼치기", self.toggle_mini, size=8)
         ui.button(self.mini_bar, "기록", self.archive, "right", 8)
-        self.summary = tk.Label(bar, bg=PAPER, fg=FAINT, font=(FONT, 9), anchor="w", text="고양이를 부르는 중…")
+        ui.button(self.mini_bar, "목록", lambda:self.manage("표시 중"), size=8)
+        self.register_btn = ui.button(bar, "+ 등록", self.manage, size=8)
+        self.register_btn.config(bg=ACCENT, fg=PAPER)
+        self.manager_btn = ui.button(bar, "목록", lambda:self.manage("숨김"), size=8)
+        self.undo_btn = ui.button(bar, "되돌리기", self.undo_choice, size=8)
+        self.statusbar = tk.Frame(self.root, bg=PAPER)
+        self.statusbar.pack(fill="x",padx=9,pady=(0,4))
+        self.summary = tk.Label(self.statusbar, bg=PAPER, fg=FAINT, font=(FONT, 9), anchor="w", text="고양이를 부르는 중…")
         for text, action in [("?", self.open_help), ("설정", self.preferences), ("노드", self.open_nodes),
                              ("보관함", self.archive), ("미니", self.toggle_mini)]:
             btn = ui.button(bar, text, action, "right", 8)
             if text == "보관함":
                 btn.config(bg=ACCENT, fg=PAPER)
-        self.summary.pack(side="left", padx=6)      # 단추 뒤에 놓아야 창이 좁을 때 단추가 아니라 이 글이 잘린다
+        self.summary.pack(fill="x")
+        self.summary.bind("<Configure>",lambda e:self.summary.config(wraplength=max(80,e.width-4),justify="left"))
         self.filters = filters = tk.Frame(self.root, bg=PAPER)
         filters.pack(fill="x", padx=6, pady=(0, 3))
         self.scope, self.engine = tk.StringVar(value="모든 노드"), tk.StringVar(value="모든 AI")
@@ -112,6 +125,7 @@ class App(Continuity):
             select.bind("<<ComboboxSelected>>", lambda _: self.redraw())
         tk.Checkbutton(filters, text="Codex 기록", variable=self.history, command=self.toggle_history,
                        bg=PAPER, activebackground=PAPER, font=(FONT, 8)).pack(side="left")
+        ui.button(filters, "정리", lambda:self.manage("Codex 기록"), size=8)
         ui.button(filters, "감지 진단", self.diagnostics, "right", 8)
         self.shelf = tk.Frame(self.root, bg=PAPER)  # 고양이가 앉는 자리
         self.shelf.pack(fill="both", expand=True)
@@ -123,6 +137,9 @@ class App(Continuity):
         self.cats_h = self.px(140)                  # 고양이를 다 보이는 데 필요한 높이
         self.canvas.bind("<MouseWheel>", self.wheel)
         self.canvas.bind("<Button-1>", self.clicked)   # 고양이마다 tag_bind를 하면 다시 그릴 때마다 옛것이 남아 샌다
+        self.canvas.bind("<Button-3>", self.menu)
+        self.root.bind("<Control-l>", lambda _:self.manage("표시 중"))
+        self.root.bind("<Control-z>", lambda _:self.undo_choice())
         self.canvas.bind("<Configure>", lambda _: self.redraw())
 
         self.resize_cats()
@@ -136,7 +153,7 @@ class App(Continuity):
             # 주 모니터의 오른쪽 아래. 그 안에 놓아야 fit이 옆 모니터를 고르지 않는다
             self.root.geometry(f"+{self.root.winfo_screenwidth() - self.root.winfo_width() - self.px(24)}"
                                f"+{self.root.winfo_screenheight() - self.root.winfo_height()}")
-        self.root.minsize(self.px(362), self.px(140))
+        self.root.minsize(self.px(480), self.px(140))
         self.root.update_idletasks()
         self.fit()
         if place.get("mini"):
@@ -148,6 +165,7 @@ class App(Continuity):
         self.add_machine(local.get("name", "내 PC"), None, local.get("every"), local.get("providers"))
         for vm in settings.get("vms", []):
             self.add_machine(vm["name"], vm["ssh"], vm.get("every"), vm.get("providers"))
+        self.poll_launches()
         self.tick()
 
     def nodes(self):
@@ -156,14 +174,14 @@ class App(Continuity):
 
     def toggle_history(self):
         for watcher in self.watchers.values():
-            watcher.history(self.history.get())
+            self.history_options(watcher)
         self.redraw()
 
     def add_machine(self, name, address, every=None, engines=None):
         self.trackers[name] = sessions.Tracker(name)
         self.watchers[name] = Watcher(name, address, every or EVERY, self.results, self.nudge,
                                       engines or config.ENGINES)
-        self.watchers[name].history(self.history.get())
+        self.history_options(self.watchers[name])
         self.restore(self.watchers[name])
         self.watchers[name].start()
 
@@ -252,6 +270,7 @@ class App(Continuity):
         if self.mini:
             self.full_width = self.root.winfo_width()
             self.bar.pack_forget()
+            self.statusbar.pack_forget()
             self.filters.pack_forget()
             self.mini_bar.pack(fill="x", before=self.shelf)
             width = self.px(137)
@@ -259,9 +278,10 @@ class App(Continuity):
         else:
             self.mini_bar.pack_forget()
             self.bar.pack(fill="x", before=self.shelf, padx=5, pady=5)
+            self.statusbar.pack(fill="x",before=self.shelf,padx=9,pady=(0,4))
             self.filters.pack(fill="x", before=self.shelf, padx=6, pady=(0,3))
             width = self.full_width
-            self.root.minsize(self.px(362), self.px(140))
+            self.root.minsize(self.px(480), self.px(140))
         x = left if self.root.winfo_x() < (left+right)//2 else right-width-self.px(12)
         self.root.geometry(f"{width}x{self.root.winfo_height()}+{x}+{self.root.winfo_y()}")
         self.root.update_idletasks()
@@ -436,11 +456,19 @@ class App(Continuity):
             if now > mark[3]:
                 del self.marks[id]
                 changed = True
-        self.dirty |= changed or self.layout is None
+        self.dirty |= changed or self.layout is None or time.time() >= self.roster.next_change
+        manager = self.others.get("roster")
+        if (changed and manager and manager.root.winfo_exists() and manager.page.get()=="Codex 기록"
+                and not manager.tree.selection()):
+            manager.root.after_idle(manager.refresh)
         if self.dirty and self.root.state() == "normal":
-            self.redraw()
+            if (self.roster.options["mode"] == "수동" and not self.seats and self.layout is not None
+                    and not self.roster.entries and self.heard and self.canvas.find_withtag("empty")):
+                self.dirty = False
+            else:
+                self.redraw()
         self.anim_tick += 1
-        if (self.root.state() == "normal" and self.motion.get() != "멈춤"
+        if (self.layout and self.root.state() == "normal" and self.motion.get() != "멈춤"
                 and (self.motion.get() != "절약" or self.anim_tick % 3 == 0)):
             self.frame ^= 1
             top = self.canvas.canvasy(0)
@@ -611,7 +639,10 @@ class App(Continuity):
         return [s for tracker in self.trackers.values() for s in tracker.cats.values()]
 
     def visible(self):
-        return [s for s in self.cats()
+        rows = self.cats()
+        if hasattr(self, "roster"):
+            rows = self.roster.visible(rows, self.watchers, self.history.get(), self.protected)
+        return [s for s in rows
                 if (self.scope.get() == "모든 노드" or
                     self.scope.get() == ("VM" if self.watchers[s.machine].address else "Windows"))
                 and self.engine.get() in ("모든 AI", s.engine) and (self.history.get() or not s.history)]
@@ -629,8 +660,11 @@ class App(Continuity):
         project = self.project(s)
         if project:
             mine = mine or project["title"]
+        choice = self.roster.entries.get(self.selected_key(s), {}) if s.machine in self.watchers else {}
+        if choice.get("manual"):
+            mine = mine or choice.get("label")
         twin = re.search(r" #\d+$", folder)
-        return mine + (twin[0] if twin else "") if mine else folder
+        return mine + (twin[0] if twin else "") if mine else folder or s.name or s.talk[:12]
 
     def dress(self, s):
         """꾸미기 창을 연다. 다른 고양이의 것이 열려 있으면 그 자리에서 바꾼다."""
@@ -684,14 +718,17 @@ class App(Continuity):
             y += down - up + self.px(12)
         if not cats and self.heard:
             c.create_text(c.winfo_width() // 2, self.px(66), width=c.winfo_width() - self.px(40), justify="center",
-                          fill=INK, font=(FONT, 9), text="아직 고양이가 없어요.\n\n필터와 [노드] 설정을 확인하세요.\n공유 서버 밖의 Codex는 [Codex 기록]에서 찾아보세요.")
+                          fill=INK, tags="empty", font=(FONT, 9), text="아직 고양이가 없어요.\n\n필터와 [노드] 설정을 확인하세요.\n공유 서버 밖의 Codex는 [Codex 기록]에서 찾아보세요.")
         if max(y, self.px(140)) != self.cats_h:
             self.cats_h = max(y, self.px(140))
             self.root.after_idle(self.settle)
-        confirmed, unknown, history = sessions.counts(cats)
-        doing = sum(s.state == "busy" for s in cats)
-        waiting = sum(s.state in sessions.WAIT for s in cats)
-        self.summary.config(text=f"확인 {confirmed}  미확인 {unknown}  작업 {doing}  대기 {waiting}")
+        self.summary.config(text=roster.summary(cats))
+        hidden = {k for k,v in self.roster.entries.items() if v.get("hidden") or v.get("history")}
+        self.manager_btn.config(text=f"숨김 {len(hidden | self.roster.temporary | self.roster.automatic)}")
+        if self.roster.undo is None:
+            self.undo_btn.pack_forget()
+        elif not self.undo_btn.winfo_manager():
+            self.undo_btn.pack(side="left",padx=2)
 
     def draw_cat(self, s, tag, x):
         """고양이 하나를 그림의 위쪽이 0이 되게 그린다. 말은 그 위로, 이름은 그 아래로 자란다."""
@@ -700,18 +737,17 @@ class App(Continuity):
         def write(y, text, color, size=9, anchor="n", tags=()):
             return self.canvas.create_text(x, y, text=text, fill=color, font=(FONT, size), anchor=anchor,
                                            justify="center", width=self.cell_w - self.px(8), tags=(tag, *tags))
-        paint, big = BUBBLE.get(s.state), sessions.LABEL[s.state]
-        if s.history:
-            big = "기록 전용"
+        paint = BUBBLE.get(s.state)
+        big, detail = roster.description(s)
         def short(text, n):
             text = " ".join(text.split())
             return text if len(text)<=n else text[:n-4]+"…"+text[-3:]
-        small = s.detail if s.state in (*BUBBLE, "idle", "unknown", "running") else ""  # 끊긴 까닭은 누르면 보인다
+        small = detail if s.state in (*BUBBLE, "idle", "unknown", "running") else ""  # 끊긴 까닭은 누르면 보인다
         if id in self.marks and s.state not in (*sessions.WAIT, "lost", "unknown", "running", "failed"):
             paint, big, small, _ = self.marks[id]
         y, color = -self.px(9), INK if paint else FAINT
         if small and not self.mini and not s.history:
-            y = self.canvas.bbox(write(y, short(small, 11), color, 7, "s", ("say",)))[1]
+            y = self.canvas.bbox(write(y, small if s.block == "writer" else short(small, 18), color, 7, "s", ("say",)))[1]
         write(y, big, color, 9, "s", ("say",))
         if paint:
             self.bubble(paint, tag)
@@ -723,10 +759,10 @@ class App(Continuity):
         self.layout.append((item, s.state, fur, wear))
         y = sprites.SIZE * self.dot + self.px(1)
         why = sender.why_not(s)
-        can = f"✕ {sender.WHY_NOT[why][0]}" if why else ("✎ 보내기 (예약)" if s.state == "busy" else "✎ 글 넣기")
+        can = ("후보 선택" if s.block == "manual" else sender.WHY_NOT[why][0]) if why else ("✎ 보내기 (예약)" if s.state == "busy" else "✎ 글 넣기")
         if id in self.receipts:
             can = {"sending":"넣는 중", "queued":"등록 · 시작 미확인", "uncertain":"등록 미확인"}[self.receipts[id][0]]
-        folder = self.names[id] if look["name"] else ""   # 이름을 지어 줘도 어느 폴더인지는 보인다
+        folder = self.names.get(id, "") if look["name"] else ""   # 이름을 지어 줘도 어느 폴더인지는 보인다
         project = self.project(s)
         name = ("★ " if project and project["pin"] else "") + self.called(s)
         for text, color, size in ((f"{short(s.machine, 8)} · {s.engine}", ACCENT if s.provider == "codex" else ui.WARM, 8),
@@ -761,6 +797,8 @@ class App(Continuity):
 
     def open(self, s):
         """그 세션의 창을 연다. 이미 열려 있으면 앞으로 가져와 다시 읽는다."""
+        if s.block == "manual":
+            return self.manage()
         id = s.machine, s.key
         if self.failed(id):
             del self.marks[id]
