@@ -156,11 +156,12 @@ def why_not(s):
     return s.block or ("read-only" if "send" not in s.capabilities else s.state if s.state in WHY_NOT else "")
 
 
-def clean(text):
+def clean(text, trim=True):
     """줄바꿈과 탭만 남기고 제어 문자를 지운다. ESC가 남으면 붙여 넣기 묶음을 깨고 나갈 수 있다."""
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     text = text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")  # 옛 Tk의 쪼개진 이모지
-    return "".join(c for c in text if c in "\n\t" or unicodedata.category(c) != "Cc").strip()
+    safe = "".join(c for c in text if c in "\n\t" or unicodedata.category(c) != "Cc")
+    return safe.strip() if trim else safe
 
 
 def send(node, pid, text, talk):
@@ -170,7 +171,7 @@ def send(node, pid, text, talk):
     """
     if not re.fullmatch("[a-zA-Z0-9-]{1,128}", talk or ""):
         return "target"
-    data = clean(text).encode("utf-8")
+    data = clean(text, trim=False).encode("utf-8")
     try:
         if node:
             answer = node.run(SCRIPT, str(int(pid)), str(len(data)), talk, data=data)

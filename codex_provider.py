@@ -129,6 +129,8 @@ class Codex:
         self.stopped = False
         self.receipts = {}  # (UUID, clientUserMessageId) -> (등록 여부, 다음 조회 시각)
         self.confirmed = []
+        self.running = {}
+        self.finished = []
 
     def executable(self):
         # GUI에서 npm이나 node가 PATH에 없을 수 있다. 버전 검사와 proxy에 같은 파일을 쓴다.
@@ -336,16 +338,16 @@ class Codex:
             turns = []
         return read_turns(turns)
 
-    def send(self, s, words):
+    def send(self, s, words, mid=None):
         import remote
         if not self.rpc or self.rpc.closed:
             return "target"
         try:
-            return remote.wait(self.enqueue(s, words), 24)
+            return remote.wait(self.enqueue(s, words, mid), 24)
         except Exception:
             return "uncertain"
 
-    async def enqueue(self, s, words):
+    async def enqueue(self, s, words, mid=None):
         from codex_rpc import Rejected
         import sender
         if len(words.encode("utf-8")) > 512_000 or not words.strip() or "\0" in words:
@@ -366,7 +368,7 @@ class Codex:
                     return "target"
             except Exception:
                 return "target"
-            key = s.talk, str(uuid.uuid4())
+            key = s.talk, mid or str(uuid.uuid4())
             self.receipts[key] = False, time.monotonic()+1
             try:
                 result = await rpc.call("thread/queue/add", threadId=s.talk, clientUserMessageId=key[1],
@@ -385,9 +387,41 @@ class Codex:
             finally:
                 self.wake()
 
+    async def cancel(self, s, mid):
+        """실제로 아직 줄에 서 있는 내 요청만 지운다. 이미 시작한 턴은 중단하지 않는다."""
+        async with self.lock:
+            rpc = self.rpc
+            key = s.talk, mid
+            if (self.stopped or key not in self.receipts or s.machine != self.machine or s.history
+                    or s.provider != "codex" or s.key != "codex:"+s.talk or rpc.version not in QUEUE_VERSIONS
+                    or s.talk not in await loaded(rpc)):
+                return False
+            current, _ = await read_one(rpc, self.machine, s.talk)
+            if current.cwd != s.cwd or current.block:
+                return False
+            page = await rpc.call("thread/queue/list", threadId=s.talk, limit=50)
+            ids = [r["id"] for r in page["data"] if r.get("clientUserMessageId") == mid]
+            if len(ids) != 1 or not ids[0] or self.stopped or rpc is not self.rpc:
+                return False
+            reply = await rpc.call("thread/queue/delete", threadId=s.talk, queuedSubmissionId=ids[0])
+            if reply.get("deleted") is True:
+                self.receipts.pop(key, None)
+                return True
+            return False
+
     async def check_receipts(self, rpc, ids):
         if self.lock.locked():
             return
+        for key, due in list(self.running.items()):
+            uid, mid = key
+            if uid not in ids or time.monotonic() < due:
+                continue
+            self.running[key] = time.monotonic()+8
+            try:
+                turns = await list_turns(rpc, uid, "summary", 8)
+                self.check_terminal(key, turns)
+            except Exception:
+                continue
         for key, (queued, due) in list(self.receipts.items()):
             uid, mid = key
             if uid not in ids or time.monotonic() < due:
@@ -397,7 +431,11 @@ class Codex:
                 turns = await list_turns(rpc, uid, "summary", 4)
                 if any(item.get("type") == "userMessage" and item.get("clientId") == mid
                        for turn in turns for item in turn["items"]):
+                    if key not in self.receipts:
+                        continue
                     del self.receipts[key]
+                    self.running[key] = time.monotonic()+4
+                    self.check_terminal(key, turns)
                     self.confirmed.append(("codex:"+uid, "started"))
                 elif not queued:
                     page = await rpc.call("thread/queue/list", threadId=uid, limit=50)
@@ -406,6 +444,15 @@ class Codex:
                         self.confirmed.append(("codex:"+uid, "queued"))
             except Exception:
                 continue  # 연결이 돌아오면 읽기만 재시도한다.
+
+    def check_terminal(self, key, turns):
+        for turn in turns:
+            if turn.get("status") in ("completed", "failed", "interrupted") and any(
+                    item.get("type") == "userMessage" and item.get("clientId") == key[1]
+                    for item in turn["items"]):
+                self.finished.append((key[1], turn["status"]))
+                self.running.pop(key, None)
+                break
 
     def close(self):
         self.stopped = True

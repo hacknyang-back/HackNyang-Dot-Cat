@@ -21,7 +21,7 @@ EVENTS = {"thread/started", "thread/closed", "thread/status/changed", "thread/qu
           "turn/started", "turn/completed"}
 # 감시 경로에서 새 세션이나 모델 요청을 만들 수 없게 한다.
 METHODS = {"initialize", "thread/loaded/list", "thread/list", "thread/read", "thread/turns/list",
-           "thread/queue/add", "thread/queue/list"}
+           "thread/queue/add", "thread/queue/list", "thread/queue/delete"}
 
 
 class Rejected(Exception):

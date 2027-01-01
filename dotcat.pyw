@@ -11,6 +11,7 @@ if __name__ == "__main__" and sys.argv[1:]:  # 창 말고 따로 도는 일 (hel
 
 import ctypes
 import queue
+import sqlite3
 import re
 import threading
 import time
@@ -19,6 +20,7 @@ from ctypes import wintypes
 from tkinter import messagebox, ttk
 
 import config
+from continuity import Continuity
 import doorbell
 import realwindow
 import sender
@@ -41,7 +43,7 @@ EVERY = 2                        # 초. 상태를 읽는 간격
 SEND_WAIT = 12                   # 초. 보낸 뒤 일하기 시작하는 것을 이만큼 기다려 본다
 
 
-class App:
+class App(Continuity):
     def __init__(self, settings, place=None):
         self.root = tk.Tk()
         self.root.title(f"dot-cat {config.VERSION}")
@@ -61,6 +63,7 @@ class App:
         self.marks = {}        # (컴퓨터, key) -> 고양이가 잠깐 할 말: (색, 큰 말, 작은 말, 그만할 때)
 
         local = settings.get("local", {})
+        self.start_journal()
         self.receipts = {}     # UI에서 아직 시작을 확인하지 못한 Codex 요청
         self.results = queue.Queue(maxsize=256)   # 일꾼 스레드 -> 화면: 읽은 상태
         self.calls = queue.Queue()     # 일꾼 스레드 -> 화면: 대신 불러 줄 함수
@@ -136,10 +139,11 @@ class App:
         self.watchers[name] = Watcher(name, address, every or EVERY, self.results, self.nudge,
                                       engines or config.ENGINES)
         self.watchers[name].history(self.history.get())
+        self.restore(self.watchers[name])
         self.watchers[name].start()
 
     def sending_to(self, name):
-        return any(id[0] == name for id in self.sending)
+        return any(id[0] == name for id in set(self.sending) | self.cancelling)
 
     def close_windows(self, name):
         dress = self.others.get("dress")
@@ -153,6 +157,7 @@ class App:
         self.close_windows(old)
         self.drafts = {((name, id[1]) if id[0] == old else id): text for id, text in self.drafts.items()}
         self.receipts = {((name, key) if n == old else (n, key)): val for (n, key), val in self.receipts.items()}
+        self.mids = {((name, key) if n == old else (n, key)): val for (n, key), val in self.mids.items()}
         self.marks = {((name, id[1]) if id[0] == old else id): mark for id, mark in self.marks.items()}
         self.trackers = {(name if n == old else n): t for n, t in self.trackers.items()}
         self.watchers = {(name if n == old else n): w for n, w in self.watchers.items()}
@@ -163,7 +168,7 @@ class App:
             watcher.stop()
             if address != watcher.address:
                 # 주소가 다른 기기에 이전 대화의 초안이 넘어가면 안 된다.
-                for memory in self.drafts, self.receipts, self.marks:
+                for memory in self.drafts, self.receipts, self.marks, self.mids:
                     for key in [k for k in memory if k[0] == name]:
                         del memory[key]
             self.add_machine(name, address, watcher.every, engines or watcher.engines)
@@ -175,7 +180,7 @@ class App:
         self.close_windows(name)
         self.watchers.pop(name).stop()
         del self.trackers[name]
-        for memory in self.drafts, self.marks, self.receipts:
+        for memory in self.drafts, self.marks, self.receipts, self.mids:
             for id in [id for id in memory if id[0] == name]:
                 del memory[id]
         self.redraw()
@@ -258,6 +263,8 @@ class App:
             window.close()
         for watcher in self.watchers.values():
             watcher.stop()
+        if self.book:
+            self.book.db.close()
         self.toaster.close()
         self.bell.close()
         self.bell.shown = self.bell.toast_clicked = None
@@ -317,12 +324,16 @@ class App:
                 tracker.fail(error, engine)
             else:
                 news += tracker.update(found or [], engine)
+            self.observe(watcher, before, tracker.cats)
             changed |= tracker.cats != before
             if engine == "codex":
                 confirmed = watcher.providers[engine].confirmed
                 while confirmed:
                     key, outcome = confirmed.pop(0)
                     self.codex_result((watcher.machine, key), outcome)
+                finished = watcher.providers[engine].finished
+                while finished:
+                    self.outcome(*finished.pop(0))
         self.notify(news)
         now = time.monotonic()
         for name, watcher in self.watchers.items():
@@ -331,7 +342,14 @@ class App:
                     before = self.trackers[name].cats
                     self.trackers[name].fail(sessions.ProbeError("unknown", "소식이 끊겼어요"), engine)
                     watcher.wakes[engine].set()
+                    self.observe(watcher, before, self.trackers[name].cats)
                     changed |= self.trackers[name].cats != before
+        if self.book and now >= self.next_expiry:
+            self.next_expiry = now+60
+            try:
+                self.book.expire()
+            except sqlite3.Error:
+                self.storage_warning()
         self.check_sent(now)
         for id, mark in list(self.marks.items()):
             if now > mark[3]:
@@ -384,6 +402,9 @@ class App:
         if (self.trackers[s.machine].cats.get(s.key) != s or sender.why_not(s)
                 or self.is_sending(id) or id in self.receipts):
             return
+        if not self.begin_delivery(s):
+            return
+        mid = self.mids[id]
         if s.provider == "codex":
             self.receipts[id] = ("sending", words)
         self.sending[id], before = words, self.trackers[s.machine].worked[s.key]
@@ -392,7 +413,7 @@ class App:
 
         def work():  # 일꾼 스레드. tkinter는 화면 스레드에서만 만져야 하므로 결과는 큐로 넘긴다
             try:
-                why = provider.send(s, words)
+                why = provider.send(s, words, mid) if s.provider == "codex" else provider.send(s, words)
             except Exception:  # 여기서 스레드가 죽으면 "넣는 중…"에 영영 멈춘다
                 why = "uncertain" if s.provider == "codex" else "no-answer"
             if s.provider == "codex":
@@ -416,6 +437,7 @@ class App:
             del self.receipts[id]
             self.give_up(id, result, words)
             return
+        self.record_result(id, result)
         if result == "uncertain":
             self.receipts[id] = (result, words)
             self.say(id, BAD, "등록 미확인", "재전송 안 함", 600)
@@ -451,12 +473,13 @@ class App:
             before, until, words = waiting
             if self.trackers[id[0]].worked[id[1]] > before:
                 del self.sending[id]
-                self.say(id, GOOD, "들어갔어요!", "", 6)
+                self.record_result(id, "observed")
+                self.say(id, GOOD, "활동 감지", "입력 일치 미확인", 6)
                 if self.drafts.get(id) == words:  # 보내는 동안 새로 쓰고 창을 닫았으면 그 글은 남긴다
                     del self.drafts[id]
                 if id in self.windows:
                     self.windows[id].sent(words)
-                    self.windows[id].note.config(text="들어갔어요. 일하기 시작했어요.")
+                    self.windows[id].note.config(text="새 활동을 관측했어요. 입력 일치는 원래 창에서 확인하세요.")
             elif now > until:
                 s = self.trackers[id[0]].cats.get(id[1])
                 self.give_up(id, "no-answer" if s is None or s.state in ("lost", "unknown") else "no-start", words)
@@ -466,8 +489,12 @@ class App:
     def give_up(self, id, why, words):
         """못 넣었다. 글은 칸에 남기고 까닭을 알린다."""
         self.sending.pop(id, None)
+        uncertain = why in ("no-answer", "no-start", "not-pressed", "paste-failed")
+        self.record_result(id, "uncertain" if uncertain else "rejected")
+        if uncertain:
+            self.receipts[id] = "uncertain", ""
         short, how = sender.WHY_NOT[why]
-        action = "전송 미확인" if why in ("no-answer", "no-start") else "못 넣었어요"
+        action = "전송 미확인" if uncertain else "못 넣었어요"
         self.say(id, BAD, action, short, 600)
         if id in self.windows:
             self.windows[id].note.config(text=f"{action} — {short}. {how}")

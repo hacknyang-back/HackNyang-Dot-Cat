@@ -9,7 +9,7 @@ import shutil
 import sys
 import tempfile
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 ENGINES = ("claude", "codex")
 FROZEN = getattr(sys, "frozen", False)               # exe로 켰는가
 HERE = os.path.dirname(os.path.abspath(__file__))    # 코드가 있는 폴더. exe면 _internal

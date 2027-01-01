@@ -31,6 +31,9 @@ class CatWindow:
         details = self.row()
         self.button(details, "ID 복사", lambda: self.copy(s.talk), "right")
         self.button(details, "재개 안내", self.guide, "right")
+        self.cancel = self.button(details, "예약 취소" if s.provider == "codex" else "입력 확인",
+                                  lambda: app.cancel_queue(self), "right")
+        self.cancel.pack_forget()
         self.path = tk.Entry(details, font=(FONT, 8), relief="flat", readonlybackground=PAPER, fg=FAINT)
         self.path.insert(0, s.cwd)
         self.path.config(state="readonly")
@@ -133,6 +136,11 @@ class CatWindow:
             self.note.config(text="대기열 등록 완료 · 실제 시작은 아직 확인하지 못했어요.")
         elif receipt == "uncertain" and receipt != getattr(self, "receipt", None):
             self.note.config(text="등록 여부 미확인 · 자동 재전송하지 않아요. 원래 CLI에서 확인하세요.")
+        if receipt != getattr(self, "receipt", None):
+            if receipt in ("queued", "uncertain"):
+                self.cancel.pack(side="right", before=self.path)
+            else:
+                self.cancel.pack_forget()
         self.receipt = receipt
         if why and not busy and self.note["text"] in ("", *map(self.explain, sender.WHY_NOT)):
             self.note.config(text=self.explain(why))

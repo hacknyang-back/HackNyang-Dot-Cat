@@ -18,7 +18,7 @@ HERE = config.HERE
 DIST, WORK = os.path.join(HERE, "dist"), os.path.join(HERE, "build")
 FOLDER = os.path.join(DIST, "dot-cat")
 NAME = f"dot-cat-v{config.VERSION}-windows-x64.zip"
-UNUSED = "unittest", "pydoc", "pip", "setuptools", "pkg_resources", "lib2to3", "test", "curses", "sqlite3"
+UNUSED = "unittest", "pydoc", "pip", "setuptools", "pkg_resources", "lib2to3", "test", "curses"
 READ_ME = f"""dot-cat {config.VERSION}
 
 dot-cat.exe를 두 번 누르면 켜집니다. 파이썬은 없어도 됩니다.

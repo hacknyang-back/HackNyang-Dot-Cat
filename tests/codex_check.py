@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 import safe
+import config
 import codex_rpc
 import remote
 import fake_node
@@ -146,7 +147,7 @@ def ui_check(ids):
         app.scope.set("Windows")
         app.redraw()
         assert len(app.seats) == 2
-        assert app.root.title() == "dot-cat 0.3.0"
+        assert app.root.title() == f"dot-cat {config.VERSION}"
         fresh = next(s for s in app.visible() if s.talk == ids[1])
         app.open(fresh)
         empty = app.windows[fresh.machine, fresh.key]
@@ -278,7 +279,17 @@ stream_max_retries = 0
         vm = Codex("ssh", node, lambda: None)
         target = next(s for s in vm.ask() if s.talk == ids[0])
         assert target.state == "busy"
+        assert vm.send(target, "취소할 글") == "queued"
+        mid = next(iter(vm.receipts))[1]
+        assert remote.wait(vm.cancel(target, mid), 10)
+        assert not remote.wait(owner.call("thread/queue/list", threadId=ids[0]), 5)["data"]
+        print("잘못된 작업 중단 없이 대기 중인 글만 취소", flush=True)
         assert vm.send(target, NEXT) == "queued"
+        saved = dict(vm.receipts)
+        vm.close()
+        vm = Codex("ssh", node, lambda: None)
+        vm.receipts.update(saved)
+        assert vm.ask()
         assert connection is node.connection
         queued = remote.wait(owner.call("thread/queue/list", threadId=ids[0]), 5)["data"]
         assert len(queued) == 1 and queued[0]["input"][0]["text"] == NEXT
