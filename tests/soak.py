@@ -19,6 +19,7 @@ import journal
 import measure
 import mixed
 import remote
+import roster
 from mixed import HOME, fixture
 
 VM = fake_node.address("watch")
@@ -95,6 +96,9 @@ def run(path, seconds, stream=False, baseline=False):
         book.save((journal.node_key(None), "codex", private.uid, cwd), "PC", title="writer", stage="진행")
         book.save((journal.node_key(VM), "claude", "s300", "/lab"), "lab", title="remote", stage="진행")
         book.db.close()
+        hidden = roster.Roster()
+        key = roster.identity(None,"codex",ids[0])
+        hidden.change({key:dict(hidden=True)})
         db = sqlite3.connect((Path(config.DATA)/"tasks.sqlite3").as_uri()+"?mode=ro", uri=True)
         expected = ["쉬는 중", "쉬는 중", "실행 중", states[state]]
         if baseline:
@@ -155,6 +159,7 @@ def run(path, seconds, stream=False, baseline=False):
                     misses += sum(not s or "목록 이탈" in s for s in actual)
                     false += sum(a != b for a, b in zip(actual[:3], expected[:3]))
                 if elapsed >= due:
+                    assert roster.Roster().entries[key]["hidden"]
                     assert set(remote.wait(owner.call("thread/loaded/list"), 7)["data"]) == set(ids)
                     assert private.child.poll() is None
                     assert private.call("thread/read", threadId=private.uid, includeTurns=False)["thread"]["status"]["type"] == phase

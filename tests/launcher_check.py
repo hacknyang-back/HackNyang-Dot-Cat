@@ -46,7 +46,8 @@ def check():
     for p in children:
         raw = p.communicate(timeout=20)[0]
         assert p.returncode == 17, p.returncode
-        assert json.loads(raw)==[str(WORK),ARGS],raw
+        actual, passed = json.loads(raw)
+        assert WORK.samefile(actual) and passed == ARGS, raw
     signals = launches.pending()
     assert len(signals)==2 and all(v[:3]==("claude","시험 이름","") for v in signals.values()),signals
     folder = HOME/".local/share/dot-cat/launch"

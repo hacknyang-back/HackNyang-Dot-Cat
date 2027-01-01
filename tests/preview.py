@@ -79,6 +79,9 @@ if __name__ == "__main__":
         app.fit()
         app.root.update()
         capture(app.root,mode)
+        manager = app.manage()
+        capture(manager.root,mode+"-register")
+        manager.root.destroy()
         capture(app.edit_task(first).root,mode+"-record")
         capture(app.archive().root,mode+"-archive")
         import answers
