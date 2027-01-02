@@ -1,3 +1,42 @@
+# HackNyang Dot-Cat · 도트냥
+
+**로컬과 SSH의 CLI 대화를 한 화면에서 구분해 봅니다.**
+
+[다운로드 v0.4.2](https://github.com/hacknyang-back/HackNyang-Dot-Cat/releases/tag/v0.4.2)　·　Windows x64 · Linux via SSH　·　[English](README.en.md)
+
+**빠른 시작**　ZIP을 빈 폴더에 풀고 _internal을 그대로 둔 채 dot-cat.exe를 실행합니다.
+
+시험 대화를 등록하고 숨김과 복원을 비교하세요. 목록에서 제거해도 실행 중인 작업은 계속됩니다.
+
+<p align="center"><img src="docs/desktop-light.png" width="620" alt="HackNyang Dot-Cat · 도트냥 — 로컬과 SSH의 CLI 대화를 한 화면에서 구분해 봅니다."></p>
+
+<details>
+<summary><strong>설치 파일과 SHA-256</strong></summary>
+
+#### [v0.4.2](https://github.com/hacknyang-back/HackNyang-Dot-Cat/releases/tag/v0.4.2) · 2027-01-01 UTC
+
+- [dot-cat-v0.4.2-windows-x64.zip](https://github.com/hacknyang-back/HackNyang-Dot-Cat/releases/download/v0.4.2/dot-cat-v0.4.2-windows-x64.zip)  
+  SHA-256 `1167135e8b0457469d35690e93d9240823dbc092fc693be3fdf25effab8602a6`
+
+[dot-cat-v0.4.2-windows-x64.zip.sha256](https://github.com/hacknyang-back/HackNyang-Dot-Cat/releases/download/v0.4.2/dot-cat-v0.4.2-windows-x64.zip.sha256)
+
+실행 전 받은 파일의 SHA-256을 위 값과 대조하세요.
+
+</details>
+
+<details>
+<summary><strong>검증 결과와 한계 · 개발 기록</strong></summary>
+
+실제 CLI와 모의 응답으로 120분간 8,863회 관측해 목록 이탈 0건을 기록했습니다. 외부 모델의 속도를 측정하지 않았습니다.
+
+[설치·사용](https://github.com/hacknyang-back/HackNyang-Dot-Cat/blob/5d63467bee35c1fd9e18727669df05a183aa4dbc/README.md) · [검증](https://github.com/hacknyang-back/HackNyang-Dot-Cat/blob/5d63467bee35c1fd9e18727669df05a183aa4dbc/VALIDATION.md) · [개발 기록](https://github.com/hacknyang-back/HackNyang-Dot-Cat/blob/5d63467bee35c1fd9e18727669df05a183aa4dbc/CHANGELOG.md) · [계획·남은 검증](https://github.com/hacknyang-back/HackNyang-Dot-Cat/blob/5d63467bee35c1fd9e18727669df05a183aa4dbc/ROADMAP.md)
+
+</details>
+
+---
+
+> **상세 사용법과 개발 기록**
+
 # HackNyang Dot-Cat v0.4.2
 
 Windows와 SSH로 연결한 Linux에서 일하는 Claude Code와 Codex를 한눈에 보고, 작업을 기록하고, 다음 일을 준비하는 작은 Windows 앱입니다.
